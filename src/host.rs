@@ -33,6 +33,15 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
         return mock.handle(op, args);
     }
     match op {
+        "entries" => {
+            task.private = true;
+            let mut entries = vec![];
+            for (name, dir) in task.fs.entries(string(0)?)? {
+                task.settings.config.scan(&name)?;
+                entries.push(json!({"name":name,"dir":dir}));
+            }
+            return Ok(Value::Array(entries));
+        }
         "list" => {
             task.private = true;
             let names = task.fs.list(string(0)?)?;
@@ -41,10 +50,17 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
             }
             return Ok(json!(names));
         }
-        "read" => {
+        "read" | "yamlKeys" => {
             task.private = true;
             let text = task.fs.read(string(0)?)?;
             task.settings.config.scan(&text)?;
+            if op == "yamlKeys" {
+                let keys = crate::yaml::keys(&text)?;
+                for k in &keys {
+                    task.settings.config.scan(k)?;
+                }
+                return Ok(json!(keys));
+            }
             return Ok(json!(text));
         }
         "write" => {
@@ -87,7 +103,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
                 false
             )?));
         }
-        "ai" => return Ok(json!(ai::chat(task, string(0)?, false)?)),
+        "ai" => return Ok(json!(ai::chat(task, string(0)?, None)?)),
         _ => bail!("未知宿主请求"),
     }
     Ok(Value::Null)

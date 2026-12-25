@@ -185,6 +185,13 @@ impl Workspace {
         Ok(d)
     }
     pub fn list(&self, path: &str) -> Result<Vec<String>> {
+        Ok(self
+            .entries(path)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect())
+    }
+    pub fn entries(&self, path: &str) -> Result<Vec<(String, bool)>> {
         let d = self.dir(path)?;
         let mut items = vec![];
         let mut total = 0;
@@ -212,7 +219,7 @@ impl Workspace {
             }
             total += n.len();
             ensure!(total < FILE as usize, "目录过大");
-            items.push(n)
+            items.push((n, m.is_dir()))
         }
         items.sort();
         Ok(items)

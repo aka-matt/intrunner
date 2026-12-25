@@ -36,16 +36,19 @@ impl Mock {
     pub fn handle(&mut self, op: &str, args: &[Value]) -> Result<Value> {
         let arg = |i: usize| args.get(i).and_then(Value::as_str).context("测试参数错误");
         match op {
-            "read" => {
+            "read" | "yamlKeys" => {
                 let p = path(arg(0)?)?;
-                Ok(json!(
-                    self.writes
-                        .get(p)
-                        .or_else(|| self.files.get(p))
-                        .context("缺少模拟文件")?
-                ))
+                let text = self
+                    .writes
+                    .get(p)
+                    .or_else(|| self.files.get(p))
+                    .context("缺少模拟文件")?;
+                if op == "yamlKeys" {
+                    return Ok(json!(crate::yaml::keys(text)?));
+                }
+                Ok(json!(text))
             }
-            "list" => {
+            "list" | "entries" => {
                 let dir = arg(0)?;
                 let prefix = if dir == "." {
                     String::new()
@@ -59,6 +62,12 @@ impl Mock {
                     .filter_map(|s| s.strip_prefix(&prefix)?.split('/').next())
                     .collect();
                 ensure!(dir == "." || !names.is_empty(), "缺少模拟目录");
+                if op == "entries" {
+                    return Ok(Value::Array(names.into_iter().map(|name|{
+                        let key=format!("{prefix}{name}");
+                        json!({"name":name,"dir":!self.files.contains_key(&key)&&!self.writes.contains_key(&key)})
+                    }).collect()));
+                }
                 Ok(json!(names))
             }
             "write" => {
@@ -95,13 +104,19 @@ impl Mock {
         self.result = Some(v);
     }
 }
-pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<()> {
+// Only fixed diagnostics cross the network. Never include raw exceptions or mock output.
+#[derive(Serialize)]
+pub struct Failure {
+    case: usize,
+    reason: &'static str,
+}
+pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<Vec<Failure>> {
     ensure!((1..=12).contains(&cases.len()), "需要 1–12 个测试用例");
     let data = serde_json::to_string(cases)?;
     ensure!(data.len() <= FILE as usize, "测试数据过大");
     task.settings.config.scan(&data)?;
-    let mut passed = 0;
-    for case in cases {
+    let mut failures=Vec::new();
+    for (index,case) in cases.iter().enumerate() {
         task.check()?;
         ensure!(
             !case.name.trim().is_empty() && case.name.len() <= 128,
@@ -118,24 +133,30 @@ pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<()> {
         let result = crate::runtime::run(task, source);
         let mock = task.mock.take().unwrap();
         task.check()?;
-        let verdict = result.and_then(|_| {
-            ensure!(mock.inputs.is_empty(), "模拟输入未用完");
-            ensure!(mock.result.as_ref() == Some(&case.expected), "返回值不符");
-            ensure!(mock.writes == case.writes, "写入文件名或内容不符");
-            ensure!(mock.output == case.output, "打印输出不符");
-            Ok(())
-        });
-        match verdict {
-            Ok(()) => {
-                passed += 1;
-                task.info(format!("[PASS] {:?}", case.name))
+        let reason=match result {
+            Err(e)=>{
+                task.info(format!("[FAIL] {:?} — {e}", case.name));
+                failures.push(Failure{case:index+1, reason:match e.to_string().as_str(){
+                    "缺少模拟文件"=>"missing fixture file",
+                    "缺少模拟目录"=>"missing fixture directory",
+                    "模拟输入不足"=>"too many io.ask calls",
+                    "解释器预算耗尽"=>"interpreter budget exhausted",
+                    "测试禁止网络、AI 和未知调用"=>"network, AI or unknown host call",
+                    _=>"script execution failed; check syntax, JS compatibility and host arguments",
+                }});
+                continue
             }
-            Err(e) => task.info(format!("[FAIL] {:?} — {e}", case.name)),
-        }
+            Ok(()) if !mock.inputs.is_empty()=> "模拟输入未用完",
+            Ok(()) if mock.result.as_ref()!=Some(&case.expected)=> "返回值不符",
+            Ok(()) if mock.writes!=case.writes=> "写入文件名或内容不符",
+            Ok(()) if mock.output!=case.output=> "打印输出不符",
+            Ok(())=>{task.info(format!("[PASS] {:?}",case.name));continue}
+        };
+        task.info(format!("[FAIL] {:?} — {reason}",case.name));
+        failures.push(Failure{case:index+1,reason});
     }
-    task.info(format!("测试通过 {passed}/{}", cases.len()));
-    ensure!(passed == cases.len(), "测试未全部通过，已停止");
-    Ok(())
+    task.info(format!("测试通过 {}/{}", cases.len()-failures.len(), cases.len()));
+    Ok(failures)
 }
 
 #[cfg(test)]

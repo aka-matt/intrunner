@@ -20,6 +20,7 @@ static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
 #[serde(rename_all = "lowercase")]
 enum Provider {
     Openai,
+    Responses,
     Anthropic,
 }
 #[derive(Clone, Deserialize)]
@@ -28,6 +29,7 @@ pub struct Config {
     provider: Provider,
     stream: bool,
     max_tokens: u32,
+    pub max_repairs: u8,
     endpoint: String,
     model: String,
     key_env: String,
@@ -46,6 +48,7 @@ impl Default for Config {
             provider: Provider::Openai,
             stream: false,
             max_tokens: 4096,
+            max_repairs: 3,
             endpoint: String::new(),
             model: String::new(),
             key_env: String::new(),
@@ -68,15 +71,25 @@ impl Config {
         } else {
             Self::default()
         };
+        ensure!(c.max_repairs <= 3, "max_repairs 必须为 0–3");
         let (url, env) = match c.provider {
             Provider::Openai => (
                 "https://api.openai.com/v1/chat/completions",
                 "OPENAI_API_KEY",
             ),
+            Provider::Responses => ("https://api.openai.com/v1/responses", "OPENAI_API_KEY"),
             Provider::Anthropic => ("https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"),
         };
         if c.endpoint.is_empty() {
             c.endpoint = url.into();
+        }
+        if c.provider == Provider::Openai
+            && Url::parse(&c.endpoint)?
+                .path()
+                .trim_end_matches('/')
+                .ends_with("/responses")
+        {
+            c.provider = Provider::Responses;
         }
         if c.key_env.is_empty() {
             c.key_env = env.into();
@@ -245,21 +258,32 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(c.timeout))
-                .build()?;
+                .build()
+                .context("初始化 HTTPS 失败")?;
             let mut req = client.request(r.method.parse()?, url);
             for (k, v) in r.headers {
                 req = req.header(k, v)
             }
             if let Some(k) = key {
                 req = match c.provider {
-                    Provider::Openai => req.bearer_auth(k),
+                    Provider::Openai | Provider::Responses => req.bearer_auth(k),
                     Provider::Anthropic => req
                         .header("x-api-key", k)
                         .header("anthropic-version", "2023-06-01"),
                 }
             }
-            let response = req.body(r.body).send()?;
-            ensure!(response.status().is_success(), "HTTP 请求失败");
+            let response = req.body(r.body).send().map_err(|e| {
+                anyhow::anyhow!(if e.is_timeout() {
+                    "请求超时"
+                } else {
+                    "连接失败，请检查网络和 TLS"
+                })
+            })?;
+            ensure!(
+                response.status().is_success(),
+                "HTTP {}",
+                response.status().as_u16()
+            );
             if ai && c.stream {
                 return stream_text(response, c.provider, |n| {
                     progress
@@ -275,15 +299,17 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
             }
             Ok(text)
         })();
-        let _ = tx
-            .send(response.map_err(|_| anyhow::anyhow!("网络或 HTTP 失败、超时、响应无效或超额")));
+        let _ = tx.send(response);
     });
     let text = task.wait(rx)??;
     task.settings.config.scan(&text)?;
     Ok(text)
 }
 pub fn init_prompt(dir: &Path) -> Result<()> {
-    let path = dir.join("system_prompt.md");
+    init_file(dir.join("system_prompt.md"),include_bytes!("../system_prompt.md"))?;
+    init_file(dir.join("repair_prompt.md"),include_bytes!("../repair_prompt.md"))
+}
+fn init_file(path:std::path::PathBuf, template:&[u8])->Result<()> {
     match path.symlink_metadata() {
         Ok(_) => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -291,7 +317,7 @@ pub fn init_prompt(dir: &Path) -> Result<()> {
     }
     use std::io::Write;
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
-    f.write_all(include_bytes!("../system_prompt.md"))?;
+    f.write_all(template)?;
     match f.persist_noclobber(path) {
         Ok(_) => Ok(()),
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
@@ -299,8 +325,8 @@ pub fn init_prompt(dir: &Path) -> Result<()> {
     }
 }
 
-fn read_prompt(dir: &Path, c: &Config) -> Result<String> {
-    let path = dir.join("system_prompt.md");
+fn read_prompt(dir: &Path, c: &Config, file:&str) -> Result<String> {
+    let path = dir.join(file);
     ensure!(path.symlink_metadata()?.is_file(), "提示词必须是普通文件");
     let mut text = String::new();
     std::fs::File::open(path)?
@@ -314,23 +340,22 @@ fn read_prompt(dir: &Path, c: &Config) -> Result<String> {
     Ok(text)
 }
 
-pub fn chat(task: &mut Task, text: &str, generate: bool) -> Result<String> {
+pub fn chat(task: &mut Task, text: &str, prompt: Option<String>) -> Result<String> {
     let c = &task.settings.config;
     c.scan(text)?;
     ensure!(
         !c.model.is_empty(),
         "请配置 主程序旁 data/config.json 的 endpoint 和 model"
     );
-    let prompt = generate
-        .then(|| {
-            read_prompt(&task.settings.dir, c)
-                .map(|p| format!("{p}\n{}", include_str!("../test_contract.md")))
-                .context("请检查 data/system_prompt.md 的内容、编码与权限")
-        })
-        .transpose()?;
     let mut body =
         json!({"model":c.model,"messages":[{"role":"user","content":text}],"stream":c.stream});
     match c.provider {
+        Provider::Responses => {
+            body = json!({"model":c.model,"input":text,"stream":c.stream,"max_output_tokens":c.max_tokens,"store":false});
+            if let Some(prompt) = prompt {
+                body["instructions"] = json!(prompt);
+            }
+        }
         Provider::Openai => {
             body["max_completion_tokens"] = json!(c.max_tokens);
             if let Some(prompt) = prompt {
@@ -370,6 +395,28 @@ fn check_stop(reason: &Value) -> Result<()> {
 fn response_text(v: &Value, provider: Provider) -> Result<String> {
     ensure!(v["error"].is_null(), "模型错误");
     match provider {
+        Provider::Responses => {
+            ensure!(v["status"] == "completed", "未完成响应");
+            let mut result = String::new();
+            for item in v["output"].as_array().context("缺少 output")? {
+                if item["type"] == "reasoning" {
+                    continue;
+                }
+                ensure!(
+                    item["type"] == "message" && item["role"] == "assistant",
+                    "非助手消息"
+                );
+                for block in item["content"].as_array().context("缺少正文")? {
+                    ensure!(block["type"] == "output_text", "非文本响应");
+                    result.push_str(block["text"].as_str().context("缺少文本")?);
+                }
+            }
+            ensure!(
+                !result.is_empty() && result.len() <= FILE as usize,
+                "空响应或超额"
+            );
+            Ok(result)
+        }
         Provider::Openai => {
             let choice = &v["choices"][0];
             check_stop(&choice["finish_reason"])?;
@@ -396,16 +443,20 @@ fn stream_text(
     provider: Provider,
     mut progress: impl FnMut(usize) -> Result<()>,
 ) -> Result<String> {
-    let mut reader = BufReader::new(input.take(FILE + 1));
+    let wire_limit = 8 * FILE;
+    let mut reader = BufReader::new(input.take(wire_limit + 1));
     let mut text = String::new();
     let mut data = String::new();
     let mut bytes = 0;
     let mut next = 1;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
+        let n = reader
+            .read_line(&mut line)
+            .context("读取响应流失败或超时")?;
         bytes += n;
-        ensure!(n > 0 && bytes <= FILE as usize, "流中断或超额");
+        ensure!(n > 0, "响应流提前结束");
+        ensure!(bytes <= wire_limit as usize, "响应流超过 8 MiB");
         let line = line.trim_end_matches(['\r', '\n']);
         if let Some(part) = line.strip_prefix("data:") {
             if !data.is_empty() {
@@ -419,10 +470,26 @@ fn stream_text(
         if provider == Provider::Openai && data == "[DONE]" {
             break;
         }
-        let v: Value = serde_json::from_str(&data)?;
+        let v: Value = serde_json::from_str(&data).context("流事件不是有效 JSON")?;
         data.clear();
         ensure!(v["error"].is_null(), "服务错误");
         match provider {
+            Provider::Responses => match v["type"].as_str() {
+                Some("response.output_text.delta") => {
+                    text.push_str(v["delta"].as_str().context("缺少文本增量")?)
+                }
+                Some("response.completed") => {
+                    let final_text = response_text(&v["response"], provider)?;
+                    ensure!(text.is_empty() || text == final_text, "流式内容不一致");
+                    return Ok(final_text);
+                }
+                Some(
+                    "error" | "response.failed" | "response.incomplete" | "response.refusal.delta",
+                ) => anyhow::bail!("模型未完成"),
+                // Gateways may send keepalive or metadata events. Only a complete,
+                // validated response can supply the result.
+                _ => (),
+            },
             Provider::Openai => {
                 let choices = v["choices"].as_array().context("无 choices")?;
                 if choices.is_empty() {
@@ -451,6 +518,7 @@ fn stream_text(
                 _ => anyhow::bail!("未知事件"),
             },
         }
+        ensure!(text.len() <= FILE as usize, "响应超额");
         if text.len() >= next {
             progress(text.len())?;
             next = text.len() + 4096;
@@ -460,7 +528,22 @@ fn stream_text(
     Ok(text)
 }
 pub fn generate(task: &mut Task, text: &str) -> Result<Script> {
-    serde_json::from_str(&chat(task, text, true)?).context("模型必须仅返回脚本 JSON")
+    let prompt=read_prompt(&task.settings.dir,&task.settings.config,"system_prompt.md")
+        .context("请检查 data/system_prompt.md 的内容、编码与权限")?;
+    let prompt=format!("{prompt}\n{}",include_str!("../test_contract.md"));
+    serde_json::from_str(&chat(task, text, Some(prompt))?).context("模型必须仅返回脚本 JSON")
+}
+
+pub fn repair(task:&mut Task, requirement:&str, script:&Script, failures:&[crate::checks::Failure])->Result<String>{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Patch { source:String }
+    let prompt=read_prompt(&task.settings.dir,&task.settings.config,"repair_prompt.md")
+        .context("请检查 data/repair_prompt.md")?;
+    let input=json!({"requirement":requirement,"source":script.source,"tests":script.tests,"failures":failures});
+    let response=chat(task,&input.to_string(),Some(prompt))?;
+    let patch:Patch=serde_json::from_str(&response).context("修复响应必须是仅含 source 的 JSON，禁止修改测试")?;
+    Ok(patch.source)
 }
 
 #[cfg(test)]
@@ -513,14 +596,42 @@ fn reload_prompt_without_overwrite() {
     let config = Config::default();
     init_prompt(root).unwrap();
     assert_eq!(
-        read_prompt(root, &config).unwrap(),
+        read_prompt(root, &config,"system_prompt.md").unwrap(),
         include_str!("../system_prompt.md")
     );
     for value in ["修改提示词", "第二版"] {
         std::fs::write(root.join("system_prompt.md"), value).unwrap();
         init_prompt(root).unwrap();
-        assert_eq!(read_prompt(root, &config).unwrap(), value);
+        assert_eq!(read_prompt(root, &config,"system_prompt.md").unwrap(), value);
     }
     std::fs::write(root.join("system_prompt.md"), " ").unwrap();
-    assert!(read_prompt(root, &config).is_err());
+    assert!(read_prompt(root, &config,"system_prompt.md").is_err());
+}
+
+#[test]
+fn responses_requires_complete_matching_text() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.json"),
+        r#"{"provider":"openai","endpoint":"https://example.org/v1/responses"}"#,
+    )
+    .unwrap();
+    let p = Config::load(dir.path()).unwrap().provider;
+    assert!(p == Provider::Responses);
+    let full = json!({"status":"completed","output":[{"type":"reasoning"},{"role":"assistant","type":"message","content":[{"type":"output_text","text":"ok"}]}]});
+    assert_eq!(response_text(&full, p).unwrap(), "ok");
+    let start = "data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n";
+    let stream = format!(
+        "{start}data: {}\n\n",
+        json!({"type":"response.completed","response":full})
+    );
+    assert_eq!(stream_text(stream.as_bytes(), p, |_| Ok(())).unwrap(), "ok");
+    for invalid in [
+        start.to_owned(),
+        stream.replacen("ok", "bad", 1),
+        stream.replace("\"completed\"", "\"incomplete\""),
+        stream.replace("\"message\"", "\"function_call\""),
+    ] {
+        assert!(stream_text(invalid.as_bytes(), p, |_| Ok(())).is_err());
+    }
 }

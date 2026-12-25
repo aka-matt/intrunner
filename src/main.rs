@@ -5,6 +5,7 @@ mod files;
 mod host;
 mod runtime;
 mod ui;
+mod yaml;
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};

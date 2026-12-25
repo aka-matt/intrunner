@@ -1,0 +1,68 @@
+[
+  {
+    "name": "nested mixed YAML files",
+    "files": {
+      "flows/a.yaml": "x: 1\nshared: yes\n",
+      "nested/B.YML": "shared: yes\ny: 2\n",
+      "notes.txt": "ignored"
+    },
+    "inputs": [],
+    "expected": {
+      "common": 1,
+      "files": 2,
+      "keys": 3
+    },
+    "writes": {
+      "mule-yaml-report.md": "| Key | flows/a.yaml | nested/B.YML | All |\n| --- | --- | --- | --- |\n| shared | Y | Y | Y |\n| x | Y | - | - |\n| y | - | Y | - |"
+    },
+    "output": []
+  },
+  {
+    "name": "empty workspace",
+    "files": {},
+    "inputs": [],
+    "expected": {
+      "common": 0,
+      "files": 0,
+      "keys": 0
+    },
+    "writes": {
+      "mule-yaml-report.md": "| Key | All |\n| --- | --- |"
+    },
+    "output": []
+  },
+  {
+    "name": "null list and empty map count as present",
+    "files": {
+      "values.yaml": "nil: null\nitems:\n  - one\n  - two\nempty: {}\n"
+    },
+    "inputs": [],
+    "expected": {
+      "common": 3,
+      "files": 1,
+      "keys": 3
+    },
+    "writes": {
+      "mule-yaml-report.md": "| Key | values.yaml | All |\n| --- | --- | --- |\n| empty | Y | Y |\n| items | Y | Y |\n| nil | Y | Y |"
+    },
+    "output": []
+  },
+  {
+    "name": "Nested keys, differing values, escaped pipe and empty YAML",
+    "files": {
+      "common.yaml": "server:\n  port: 80\n  host: A\n'k|v': true\n",
+      "dev.yml": "server: {port: 81}\n",
+      "empty.yaml": "# empty\n"
+    },
+    "inputs": [],
+    "output": [],
+    "expected": {
+      "files": 3,
+      "keys": 3,
+      "common": 0
+    },
+    "writes": {
+      "mule-yaml-report.md": "| Key | common.yaml | dev.yml | empty.yaml | All |\n| --- | --- | --- | --- | --- |\n| k\\|v | Y | - | - | - |\n| server.host | Y | - | - | - |\n| server.port | Y | Y | - | - |"
+    }
+  }
+]

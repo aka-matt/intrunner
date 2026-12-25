@@ -33,7 +33,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             assert self.headers["Authorization"] in ("Bearer test-only","Bearer plain-test")
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append(req)
-        prompt = req["messages"][-1]["content"]
+        responses = self.path.endswith("/responses")
+        prompt = req["input"] if responses else req["messages"][-1]["content"]
         cases=json.loads(Path("examples/count-lines.test.json").read_text())
         if prompt=="fail":
             cases[0]["expected"]["count"]=999
@@ -54,6 +55,17 @@ class Server(http.server.BaseHTTPRequestHandler):
             body="".join("data: "+json.dumps(e)+"\r\n\r\n" for e in events).encode()
             if not anthropic and prompt!="cut":
                 body+=b"data: [DONE]\n\n"
+        if responses:
+            assert req["instructions"] and req["max_output_tokens"] == 4096
+            assert req["store"] is False and "messages" not in req
+            full = dict(status="completed", output=[dict(type="message", role="assistant",
+                        content=[dict(type="output_text", text=script)])])
+            body = json.dumps(full).encode()
+            if req["stream"]:
+                events = [dict(type="ping"), dict(type="response.output_text.delta", delta=script)]
+                if prompt != "cut":
+                    events.append(dict(type="response.completed", response=full))
+                body = "".join("data: "+json.dumps(e)+"\n\n" for e in events).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -130,6 +142,7 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     assert report.read_text() == "foo\n非空行数：2\n"
     assert len(requests) == 2 and len(requests[1]["messages"]) == 2
     for code in [
+        'await fs.entries("."); await ai.ask("upload")',
         'await fs.readText("notes.txt"); await ai.ask("upload")',
         'await Promise.all([fs.list("."), ai.ask("upload")])',
         'await ai.ask("for"+"bidden")',
@@ -166,6 +179,12 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     before=report.read_bytes()
     terminal(["generate","fail"],[("允许单次发送",yes),("[FAIL]","")],False)
     assert report.read_bytes()==before
+    for stream in [False, True]:
+        conf.update(endpoint=url+"/responses", stream=stream)
+        (private/"config.json").write_text(json.dumps(conf))
+        terminal(["generate","probe"], [("允许单次发送",yes),("运行上方源码","n\r")],False)
+        assert requests[-1]["input"] == "probe"
+    terminal(["generate","cut"],[("允许单次发送",yes)],False)
     server.shutdown()
     del env["OPENAI_API_KEY"]
     assert (home/"scripts/count-lines.js").read_text()==source

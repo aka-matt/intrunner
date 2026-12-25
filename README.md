@@ -65,9 +65,9 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 }
 ```
 
-- `provider` 选择 `openai`（[Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)）或 `anthropic`（[Messages](https://platform.claude.com/docs/en/api/messages/create)）。切换时同时修改模型和密钥。留空的 endpoint 自动选择官方完整地址。第三方兼容服务需填完整 HTTPS 接口地址，密钥将发往此地址。
+- `provider` 选择 `openai`（[Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)）、`responses`（OpenAI Responses）或 `anthropic`（[Messages](https://platform.claude.com/docs/en/api/messages/create)）。当 provider 为 openai 且地址路径以 /responses 结尾时，自动按 Responses 协议发送 input 和 instructions，并设置 store=false。切换时同时修改模型和密钥。留空的 endpoint 自动选择官方完整地址。第三方兼容服务需填完整 HTTPS 接口地址，密钥将发往此地址。
 - `stream` 为 true 时逐事件读取 SSE，显示接收进度，收到结束标记并通过校验后展示完整内容。false 使用普通 JSON。两种模式均用于生成脚本和 ai.ask。只处理文本，不支持工具调用和思维块。
-- `max_tokens` 对应 OpenAI 的 max_completion_tokens 或 Anthropic 的 max_tokens。timeout 是整个请求的秒数，含流式读取，允许 1–120 秒。
+- `max_tokens` 对应 Chat Completions 的 max_completion_tokens、Responses 的 max_output_tokens 或 Anthropic 的 max_tokens。timeout 是整个请求的秒数，含流式读取，允许 1–120 秒。
 - `api_key` 优先，留空时读取 key_env 指定的环境变量，默认分别为 OPENAI_API_KEY 或 ANTHROPIC_API_KEY。授权预览隐藏密钥。trust_private_ca 仅在需要额外信任 `data/ca.pem` 时启用。
 
 ```sh
@@ -76,6 +76,17 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 
 初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文包含 `name`、`description`、`source` 三个字符串和 `tests` 数组的 JSON 对象，源码定义 `async function main()`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。每次运行均需重新审阅并授权。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `data/last-task.json`。
 
+## MuleSoft 配置对比
+
+[脚本](examples/mule-yaml-audit.js)和[模拟测试](examples/mule-yaml-audit.test.json)可一起复制到可执行文件旁的 scripts 目录。更新程序时请一并更新 intrunner_worker。
+
+```sh
+./intrunner --workdir ./temp_workdir test mule-yaml-audit
+./intrunner --workdir ./temp_workdir run mule-yaml-audit
+```
+
+从工作区根目录递归查找允许访问的 .yaml 和 .yml 文件，包含 common.yaml。批准后在工作区写入 mule-yaml-report.md。每行是一个配置键，每列是一个文件，Y 表示存在，短横线表示缺失。All 列只在全部文件都包含该键时为 Y。只比较键是否存在，配置值不会写入报告。点号分隔嵌套层级，键名本身的点号和反斜线会转义。数组、空映射和 null 作为叶子，空文件也参与比较。遇到无法解析或被阻断的文件会终止任务。
+
 ## JS API 和边界
 
 所有调用均使用 `await`，见 [示例脚本](examples/count-lines.js)。拒绝请求会终止任务。
@@ -83,6 +94,8 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 | 调用 | 行为 |
 | --- | --- |
 | `fs.list(".")`、`fs.readText(path)` | 返回名称数组、UTF-8 文本。拒绝隐藏路径、链接、设备、受保护文件和越界路径 |
+| `fs.entries(".")` | 按名称排序的直接子项数组，每项为 `{name,dir}`，dir 为布尔值 |
+| `fs.yamlKeys(path)` | 宿主读取、扫描并解析单个 YAML 文档，返回排序后的叶子键路径数组。拒绝重复键和合并键，敏感内容检查与 readText 相同 |
 | `fs.writeText(path,text)` | 展示目标和完整前后内容，批准后复核再原子发布。禁止删除 |
 | `io.print(text)`、`io.ask(prompt)` | 标记脚本输出，提问返回字符串 |
 | `system.usage()` | 返回执行时间、燃料、内存、输出和限额 |
@@ -91,7 +104,7 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 
 每次外发独立授权，禁用代理、重定向与自动重试。脚本列目录、读文件、申请写入或接收输入后，本任务后续外发全部阻断，包括排队调用。敏感字符串及常见凭据模式会阻断请求，无法识别所有编码变形。
 
-全局参数须置于子命令前。默认 `--seconds 10 --memory-mib 64 --fuel 1000000`。两行样本在 Linux 上的 Realm 约用 2.3 万 Fuel。编译和 Realm 分别使用 jillclimb 预算，内存限额不等于进程 RSS。用户等待及独立超时的网络等待不计入执行时限。单文件与网络响应各限 1 MiB，累计输出 256 KiB，单条管道消息 8 MiB，最多 256 次宿主请求。
+全局参数须置于子命令前。默认 `--seconds 10 --memory-mib 64 --fuel 1000000`。两行样本在 Linux 上的 Realm 约用 2.3 万 Fuel。编译和 Realm 分别使用 jillclimb 预算，内存限额不等于进程 RSS。用户等待及独立超时的网络等待不计入执行时限。单文件与网络响应正文各限 1 MiB，SSE 含事件开销上限 8 MiB，累计输出 256 KiB，单条管道消息 8 MiB，最多 256 次宿主请求。
 
 执行器清空环境，每次任务创建新 Realm，通过专用标准流传输限长 JSON。解释器等待补额时结束任务。取消不会回滚已完成的写入，也无法撤回已发出的网络请求。进程分离仅用于故障恢复，尚无系统级隔离或完整安全审计。请使用无敏感数据、无其他进程并发修改的测试目录。文件保护依赖本地文件系统的目录句柄和重命名语义，不保证抵抗恶意并发换名、特殊挂载或所有平台别名。
 
