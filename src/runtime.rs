@@ -125,6 +125,12 @@ pub fn run(task: &mut Task, source: &str) -> Result<()> {
         task.check()?;
         if op == "done" {
             ensure!(args.len() == 1, "返回值错误");
+            if let Some(mock) = task.mock.as_mut() {
+                task.output += args[0].to_string().len();
+                ensure!(task.output <= 256 * 1024, "测试输出超额");
+                mock.finish(args.into_iter().next().unwrap());
+                return Ok(());
+            }
             return task.output(format!("[结果] {}", args[0]));
         }
         ensure!(expected <= 256, "请求次数超额");

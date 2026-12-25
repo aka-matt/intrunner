@@ -1,4 +1,5 @@
 """Unix PTY + loopback TLS integration test. Requires openssl and both binaries."""
+import shutil
 import re
 import http.server
 import json
@@ -23,14 +24,36 @@ requests = []
 
 class Server(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        assert self.headers["Authorization"] == "Bearer test-only"
+        anthropic = self.headers.get("x-api-key") is not None
+        if anthropic:
+            assert self.headers["x-api-key"] == "plain-test"
+            assert self.headers["anthropic-version"] == "2023-06-01"
+            assert not self.headers.get("Authorization")
+        else:
+            assert self.headers["Authorization"] in ("Bearer test-only","Bearer plain-test")
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append(req)
         prompt = req["messages"][-1]["content"]
-        script = json.dumps(dict(name="count-lines", description="count", source=source))
+        cases=json.loads(Path("examples/count-lines.test.json").read_text())
+        if prompt=="fail":
+            cases[0]["expected"]["count"]=999
+        script = json.dumps(dict(name="count-lines", description="count", source=source, tests=cases))
         if prompt == "invalid":
             script = "unexpected text " + script
         body = json.dumps({"choices": [{"message": {"content": script}}]}).encode()
+        if anthropic:
+            assert req["system"] and req["max_tokens"]==4096
+            body=json.dumps({"content":[{"type":"text","text":script}],"stop_reason":"end_turn"}).encode()
+        if req["stream"]:
+            parts=[script[:17],script[17:]]
+            if anthropic:
+                events=[{"type":"content_block_delta","delta":{"type":"text_delta","text":v}} for v in parts]
+                events.append({"type":"message_stop"})
+            else:
+                events=[{"choices":[{"delta":{"content":v}}]} for v in parts]
+            body="".join("data: "+json.dumps(e)+"\r\n\r\n" for e in events).encode()
+            if not anthropic and prompt!="cut":
+                body+=b"data: [DONE]\n\n"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -66,9 +89,12 @@ def terminal(args, steps, ok=True):
 
 with tempfile.TemporaryDirectory(dir=".") as tmp:
     home = Path(tmp).resolve()
+    shutil.copy2(binary,home/"intrunner")
+    shutil.copy2(binary.parent/"intrunner_worker",home/"intrunner_worker")
+    binary=home/"intrunner"
     work = home / "demo"
     work.mkdir()
-    private = home / ".intrunner"
+    private = home / "data"
     private.mkdir(mode=0o700)
     env = dict(os.environ, PATH="", HOME=str(home), OPENAI_API_KEY="test-only", TERM="xterm-256color")
     def openssl(*args):
@@ -114,6 +140,7 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     assert len(requests) == 2
     (work / "loop.js").write_text("async function main(){while(true){}}")
     terminal(["--seconds","1","--fuel","1000000000","run","loop.js"], [run], False)
+    assert not (home / ".intrunner").exists()
     assert json.loads((private/"last-task.json").read_text())["status"]=="timeout"
     (work / "secret.txt").write_text("forbidden")
     for code in ['await fs.readText("secret.txt")', 'await io.print("a".repeat(262145))']:
@@ -123,8 +150,29 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
                        run, ("脚本提问","foo\r"),("确认写入",yes),("另存脚本",yes),
                        ("新名称","reverse\r"),("完成","q")])
     assert len(requests)==3
+    conf=json.loads((private/"config.json").read_text())
+    for provider in ["anthropic","openai"]:
+        for stream in [False,True]:
+            conf.update(provider=provider,stream=stream,api_key="plain-test")
+            (private/"config.json").write_text(json.dumps(conf))
+            prompt=f"custom prompt {provider} {stream}"
+            (private/"system_prompt.md").write_text(prompt)
+            terminal(["generate","probe"], [("允许单次发送",yes),("运行上方源码","n\r")],False)
+            req=requests[-1]
+            assert (req["system"] if provider=="anthropic" else req["messages"][0]["content"]).startswith(prompt+"\n")
+    terminal(["generate","cut"],[("允许单次发送",yes)],False)
+    assert len(requests)==8
+    assert (home/"scripts/count-lines.test.json").is_file()
+    before=report.read_bytes()
+    terminal(["generate","fail"],[("允许单次发送",yes),("[FAIL]","")],False)
+    assert report.read_bytes()==before
     server.shutdown()
     del env["OPENAI_API_KEY"]
+    assert (home/"scripts/count-lines.js").read_text()==source
+    work.rename(home/"other")
+    work=home/"other"
+    report=work/"report.txt"
+    notes=work/"notes.txt"
     notes.write_text("three\n")
     terminal(["run", "count-lines"], [run, ("脚本提问", "no\r"), ("确认写入", "n\r")], False)
     assert report.read_text() == "foo\n非空行数：2\n"

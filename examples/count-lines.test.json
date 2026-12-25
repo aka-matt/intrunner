@@ -1,0 +1,53 @@
+[
+  {
+    "name": "混合换行",
+    "files": {
+      "notes.txt": "first\r\n \nsecond\n"
+    },
+    "inputs": [
+      "示例"
+    ],
+    "expected": {
+      "title": "示例",
+      "count": 2
+    },
+    "writes": {
+      "report.txt": "示例\n非空行数：2\n"
+    },
+    "output": []
+  },
+  {
+    "name": "空文件",
+    "files": {
+      "notes.txt": ""
+    },
+    "inputs": [
+      "示例"
+    ],
+    "expected": {
+      "title": "示例",
+      "count": 0
+    },
+    "writes": {
+      "report.txt": "示例\n非空行数：0\n"
+    },
+    "output": []
+  },
+  {
+    "name": "空白行",
+    "files": {
+      "notes.txt": " \t\n  \n"
+    },
+    "inputs": [
+      "示例"
+    ],
+    "expected": {
+      "title": "示例",
+      "count": 0
+    },
+    "writes": {
+      "report.txt": "示例\n非空行数：0\n"
+    },
+    "output": []
+  }
+]

@@ -11,7 +11,7 @@ archive = target / f"intrunner-{platform.system()}-{platform.machine()}.zip"
 with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
     for binary in ("intrunner", "intrunner_worker"):
         package.write(target / "release" / (binary + suffix), binary + suffix)
-    for file in ("README.md", "LICENSE", "examples/count-lines.js", "examples/notes.txt"):
+    for file in ("README.md", "config.example.json", "LICENSE", "examples/count-lines.js", "examples/count-lines.test.json", "examples/notes.txt"):
         package.write(file)
     for file in ("LICENSE", "NOTICE", "jillclimb/runtime/builtins/lunar/vendor/icu4x/LICENSE",
                  "jillclimb/runtime/builtins/time_zone/LICENSE"):

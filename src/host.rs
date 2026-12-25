@@ -23,6 +23,15 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
             task.settings.config.scan(s)?;
         }
     }
+    if op != "usage"
+        && let Some(mock) = task.mock.as_mut()
+    {
+        if op == "print" {
+            task.output += string(0)?.len();
+            ensure!(task.output <= 256 * 1024, "测试输出超额");
+        }
+        return mock.handle(op, args);
+    }
     match op {
         "list" => {
             task.private = true;

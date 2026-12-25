@@ -19,9 +19,14 @@ use std::{
 };
 
 pub fn private_dir() -> Result<PathBuf> {
-    let path = std::env::home_dir()
-        .context("无法确定主目录")?
-        .join(".intrunner");
+    init_dir(std::env::current_exe()?.with_file_name("data"))
+        .context("无法打开主程序旁的 data 目录")
+}
+pub fn library_dir() -> Result<PathBuf> {
+    init_dir(std::env::current_exe()?.with_file_name("scripts"))
+        .context("无法打开主程序旁的 scripts 目录")
+}
+fn init_dir(path: PathBuf) -> Result<PathBuf> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -38,7 +43,7 @@ pub fn private_dir() -> Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         ensure!(
             m.mode() & 0o077 == 0 && m.uid() == unsafe { libc::geteuid() },
-            "请检查 ~/.intrunner 属主与权限 (0700)"
+            "请检查目录属主与权限 (0700)"
         );
     }
     path.canonicalize().map_err(Into::into)
@@ -46,6 +51,7 @@ pub fn private_dir() -> Result<PathBuf> {
 #[derive(Clone)]
 pub struct Settings {
     pub dir: PathBuf,
+    pub library: PathBuf,
     pub root: PathBuf,
     pub config: Config,
     pub seconds: u64,
@@ -72,16 +78,26 @@ fn digest(s: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    version: u32,
+    sha256: String,
+    description: String,
+}
+fn read_record(path: PathBuf) -> Result<Vec<u8>> {
+    ensure!(path.symlink_metadata()?.is_file(), "记录无效");
+    let mut buf = vec![];
+    fs::File::open(path)?.take(FILE + 1).read_to_end(&mut buf)?;
+    ensure!(buf.len() <= FILE as usize, "记录过大");
+    Ok(buf)
+}
 impl Settings {
     pub fn list(&self) -> Result<Vec<String>> {
         let mut names = vec![];
-        for entry in fs::read_dir(&self.dir)? {
+        for entry in fs::read_dir(&self.library)? {
             let e = entry?;
             if e.file_type()?.is_file()
-                && let Some(s) = e
-                    .file_name()
-                    .to_str()
-                    .and_then(|v| v.strip_suffix(".script.json"))
+                && let Some(s) = e.file_name().to_str().and_then(|v| v.strip_suffix(".js"))
                 && valid(s)
                 && self.config.scan(s).is_ok()
             {
@@ -93,36 +109,119 @@ impl Settings {
     }
     fn save(&self, s: Script) -> Result<()> {
         ensure!(valid(&s.name), "名称仅限字母、数字、下划线和连字符");
-        let path = self.dir.join(format!("{}.script.json", s.name));
-        let mut f = tempfile::NamedTempFile::new_in(&self.dir)?;
-        let data = serde_json::to_vec_pretty(&Record {
-            version: 1,
-            sha256: digest(&s.source),
-            script: s,
-        })?;
-        ensure!(data.len() <= FILE as usize, "脚本记录过大");
-        f.write_all(&data)?;
-        f.as_file().sync_all()?;
-        f.persist_noclobber(path)
-            .map_err(|_| anyhow::anyhow!("保存失败，名称可能已存在"))?;
+        let hash = digest(&s.source);
+        self.publish(s, hash)
+    }
+    fn publish(&self, s: Script, sha256: String) -> Result<()> {
+        let js = self.library.join(format!("{}.js", s.name));
+        let meta = self.library.join(format!("{}.meta.json", s.name));
+        ensure!(!js.try_exists()? && !meta.try_exists()?, "脚本名称已存在");
+        let test_path = self.library.join(format!("{}.test.json", s.name));
+        ensure!(!test_path.try_exists()?, "同名测试已存在");
+        let tests = if s.tests.is_empty() {
+            None
+        } else {
+            let mut f = tempfile::NamedTempFile::new_in(&self.library)?;
+            let data = serde_json::to_vec(&s.tests)?;
+            ensure!(data.len() <= FILE as usize, "测试文件过大");
+            f.write_all(&data)?;
+            Some(f)
+        };
+        let mut source = tempfile::NamedTempFile::new_in(&self.library)?;
+        source.write_all(s.source.as_bytes())?;
+        let mut record = tempfile::NamedTempFile::new_in(&self.library)?;
+        serde_json::to_writer_pretty(
+            &mut record,
+            &Meta {
+                version: 1,
+                sha256,
+                description: s.description,
+            },
+        )?;
+        record.persist_noclobber(&meta)?;
+        let has_tests = tests.is_some();
+        if let Some(f) = tests
+            && let Err(e) = f.persist_noclobber(&test_path)
+        {
+            let _ = fs::remove_file(meta);
+            return Err(e.into());
+        }
+        if let Err(e) = source.persist_noclobber(js) {
+            if has_tests {
+                let _ = fs::remove_file(test_path);
+            }
+            let _ = fs::remove_file(meta);
+            return Err(e.into());
+        }
         Ok(())
+    }
+    pub fn migrate(&self) -> Result<usize> {
+        let mut count = 0;
+        let legacy = std::env::home_dir()
+            .context("无法确定主目录")?
+            .join(".intrunner");
+        if !legacy.try_exists()? {
+            return Ok(0);
+        }
+        ensure!(legacy.symlink_metadata()?.is_dir(), "旧目录无效");
+        for file in ["ca.pem", "config.json", "last-task.json"] {
+            let src = legacy.join(file);
+            let dst = self.dir.join(file);
+            if src.try_exists()? && !dst.try_exists()? {
+                let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+                tmp.write_all(&read_record(src)?)?;
+                tmp.persist_noclobber(dst)?;
+                count += 1;
+            }
+        }
+        let config = Config::load(&self.dir)?;
+        for entry in fs::read_dir(legacy)? {
+            let path = entry?.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".script.json"))
+            else {
+                continue;
+            };
+            ensure!(valid(name), "旧脚本名称无效");
+            if self.library.join(format!("{name}.js")).try_exists()? {
+                continue;
+            }
+            let r: Record = serde_json::from_slice(&read_record(path.clone())?)?;
+            ensure!(r.version == 1 && r.script.name == name, "旧脚本记录无效");
+            r.script.validate(&config)?;
+            self.publish(r.script, r.sha256)?;
+            count += 1;
+        }
+        Ok(count)
     }
     fn load(&self, name: &str) -> Result<(Script, bool)> {
         ensure!(valid(name), "无效脚本名");
-        let path = self.dir.join(format!("{name}.script.json"));
-        ensure!(path.symlink_metadata()?.is_file(), "记录无效");
-        let mut data = vec![];
-        fs::File::open(path)?
-            .take(FILE + 1)
-            .read_to_end(&mut data)?;
-        ensure!(data.len() <= FILE as usize, "记录过大");
-        let r: Record = serde_json::from_slice(&data).context("记录格式无效")?;
-        ensure!(
-            r.version == 1 && r.script.name == name,
-            "脚本版本或名称不符"
-        );
-        let changed = digest(&r.script.source) != r.sha256;
-        Ok((r.script, changed))
+        let source = String::from_utf8(read_record(self.library.join(format!("{name}.js")))?)?;
+        let path = self.library.join(format!("{name}.meta.json"));
+        let (description, changed) = if path.try_exists()? {
+            let meta: Meta = serde_json::from_slice(&read_record(path)?)?;
+            ensure!(meta.version == 1, "脚本版本不符");
+            (meta.description, digest(&source) != meta.sha256)
+        } else {
+            ("手动添加的脚本".into(), true)
+        };
+        let tests = self.library.join(format!("{name}.test.json"));
+        let tests = if tests.try_exists()? {
+            serde_json::from_slice(&read_record(tests)?)?
+        } else {
+            vec![]
+        };
+        Ok((
+            Script {
+                tests,
+                name: name.into(),
+                source,
+                description,
+            },
+            changed,
+        ))
     }
 }
 pub const REVIEW: &str = "运行上方源码？";
@@ -141,6 +240,7 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
 }
 pub struct Task {
+    pub mock: Option<crate::checks::Mock>,
     pub settings: Settings,
     pub fs: Workspace,
     pub private: bool,
@@ -155,6 +255,9 @@ pub struct Task {
     decisions: Vec<bool>,
 }
 impl Task {
+    pub fn progress_sender(&self) -> Sender<Event> {
+        self.tx.clone()
+    }
     pub fn elapsed(&self) -> Duration {
         self.start.elapsed().saturating_sub(self.paused)
     }
@@ -239,18 +342,29 @@ impl Task {
         Ok(())
     }
     fn execute(&mut self, cmd: Command) -> Result<()> {
+        let only = matches!(cmd, Command::Test { .. });
+        let generated = matches!(cmd, Command::Generate { .. });
         let (mut script, changed) = match cmd {
             Command::Generate { task } => {
                 self.settings.config.scan(&task)?;
                 self.info(format!("需求  {task}"));
                 (crate::ai::generate(self, &task)?, false)
             }
-            Command::Run { script } if valid(&script) => self.settings.load(&script)?,
-            Command::Run { script } => {
+            Command::Run { script } | Command::Test { script } if valid(&script) => {
+                self.settings.load(&script)?
+            }
+            Command::Run { script } | Command::Test { script } => {
                 ensure!(script.ends_with(".js"), "本地脚本需为 .js");
                 let source = self.fs.read(&script)?;
+                let tests_path = format!("{}.test.json", script.strip_suffix(".js").unwrap());
+                let tests = if let Some((data, ..)) = self.fs.snapshot(&tests_path)? {
+                    serde_json::from_str(&data)?
+                } else {
+                    vec![]
+                };
                 (
                     Script {
+                        tests,
                         name: "local".into(),
                         description: "本地脚本".into(),
                         source,
@@ -269,7 +383,18 @@ impl Task {
             script.name, script.description, script.source
         );
         self.settings.config.scan(&review)?;
-        self.info(review);
+        if generated || only || !script.tests.is_empty() {
+            self.info("正在执行模拟测试（无真实文件或网络访问）");
+            let result = crate::checks::run(self, &script.source, &script.tests);
+            self.info(review);
+            result?;
+            if only {
+                return Ok(());
+            }
+            self.output = 0;
+        } else {
+            self.info(review);
+        }
         self.approve(REVIEW)?;
         self.start = Instant::now();
         self.paused = Duration::ZERO;
@@ -295,8 +420,9 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
     };
     std::thread::spawn(move || {
         let result = (|| {
-            let fs = Workspace::open(&settings.root, &settings.dir)?;
+            let fs = Workspace::open(&settings.root, &[&settings.library, &settings.dir])?;
             let mut task = Task {
+                mock: None,
                 settings: settings.clone(),
                 fs,
                 private: false,
@@ -338,6 +464,7 @@ mod tests {
     fn library_integrity_and_no_overwrite() {
         let tmp = tempfile::tempdir().unwrap();
         let settings = Settings {
+            library: tmp.path().into(),
             dir: tmp.path().into(),
             root: tmp.path().into(),
             seconds: 10,
@@ -346,6 +473,7 @@ mod tests {
             config: Config::default(),
         };
         let script = || Script {
+            tests: vec![],
             name: "demo".into(),
             description: "text".into(),
             source: "async function main(){return 0}".into(),
@@ -353,7 +481,7 @@ mod tests {
         settings.save(script()).unwrap();
         assert!(settings.save(script()).is_err());
         assert!(!settings.load("demo").unwrap().1);
-        let path = tmp.path().join("demo.script.json");
+        let path = tmp.path().join("demo.js");
         fs::write(
             &path,
             fs::read_to_string(&path)
@@ -371,7 +499,8 @@ mod tests {
         let tmp = tempfile::tempdir_in(".").unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let settings = Settings {
-            dir: root.join(".intrunner"),
+            library: init_dir(root.join("scripts")).unwrap(),
+            dir: root.join("data"),
             root: root.clone(),
             seconds: 10,
             memory: 64 << 20,

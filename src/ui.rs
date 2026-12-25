@@ -254,7 +254,7 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 settings.memory >> 20,
                 settings.fuel
             );
-            let keys = "g 生成  r 本地  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
+            let keys = "g 生成  r 本地  t 测试  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
             f.render_widget(Paragraph::new(format!("{budget}\n{keys}")).cyan(), bar);
             if let Some(d) = dialog.as_mut() {
                 let area = if d.label == app::REVIEW {
@@ -340,6 +340,11 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 K::Char('-') => settings.seconds = settings.seconds.saturating_sub(5).max(1),
                 K::Up => selection.select(Some(index.saturating_sub(1))),
                 K::Down => selection.select(Some((index + 1).min(names.len().saturating_sub(1)))),
+                K::Char('t') => {
+                    if let Some(s) = names.get(index) {
+                        command = Some(Command::Test { script: s.clone() })
+                    }
+                }
                 K::Enter => {
                     if let Some(s) = names.get(index) {
                         command = Some(Command::Run { script: s.clone() })

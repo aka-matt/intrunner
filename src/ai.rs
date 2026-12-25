@@ -7,7 +7,7 @@ use reqwest::{Url, blocking::Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
     sync::{LazyLock, mpsc},
     time::Duration,
@@ -16,9 +16,18 @@ use std::{
 static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)(sk-[a-z0-9_-]{12,}|AKIA[A-Z0-9]{16}|gh[pousr]_[a-z0-9_]{12,}|-----BEGIN [^-]*PRIVATE KEY|bearer\s+\S+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+)").unwrap()
 });
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Provider {
+    Openai,
+    Anthropic,
+}
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    provider: Provider,
+    stream: bool,
+    max_tokens: u32,
     endpoint: String,
     model: String,
     key_env: String,
@@ -28,15 +37,18 @@ pub struct Config {
     #[serde(skip)]
     ca: Option<reqwest::Certificate>,
     sensitive: Vec<String>,
-    #[serde(skip)]
+    #[serde(rename = "api_key", alias = "apikey")]
     key: Option<String>,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
+            provider: Provider::Openai,
+            stream: false,
+            max_tokens: 4096,
             endpoint: String::new(),
             model: String::new(),
-            key_env: "OPENAI_API_KEY".into(),
+            key_env: String::new(),
             timeout: 20,
             targets: vec![],
             trust_private_ca: false,
@@ -56,8 +68,22 @@ impl Config {
         } else {
             Self::default()
         };
+        let (url, env) = match c.provider {
+            Provider::Openai => (
+                "https://api.openai.com/v1/chat/completions",
+                "OPENAI_API_KEY",
+            ),
+            Provider::Anthropic => ("https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"),
+        };
+        if c.endpoint.is_empty() {
+            c.endpoint = url.into();
+        }
+        if c.key_env.is_empty() {
+            c.key_env = env.into();
+        }
         ensure!(
-            (1..=120).contains(&c.timeout)
+            c.max_tokens > 0
+                && (1..=120).contains(&c.timeout)
                 && valid(&c.key_env)
                 && !c.sensitive.iter().any(String::is_empty),
             "配置参数无效"
@@ -70,7 +96,10 @@ impl Config {
             );
             c.ca = Some(reqwest::Certificate::from_pem(&std::fs::read(ca)?)?);
         }
-        c.key = std::env::var(&c.key_env).ok().filter(|v| !v.is_empty());
+        c.key = c
+            .key
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var(&c.key_env).ok().filter(|v| !v.is_empty()));
         Ok(c)
     }
     pub fn scan(&self, s: &str) -> Result<()> {
@@ -98,6 +127,8 @@ impl Config {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
+    #[serde(default)]
+    pub tests: Vec<crate::checks::Case>,
     pub name: String,
     pub description: String,
     pub source: String,
@@ -175,7 +206,11 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
     let c = task.settings.config.clone();
     let url = r.validate(&c, ai)?;
     let key = if ai {
-        Some(c.key.context("缺少模型环境凭据")?)
+        Some(
+            c.key
+                .clone()
+                .context("请在 data/config.json 填写 api_key 或设置环境凭据")?,
+        )
     } else {
         None
     };
@@ -184,13 +219,20 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
         r.method,
         url,
         r.headers,
-        if ai { " + 宿主认证" } else { "" },
+        if ai && c.provider == Provider::Anthropic {
+            " + x-api-key [隐藏] + anthropic-version 2023-06-01"
+        } else if ai {
+            " + Authorization [隐藏]"
+        } else {
+            ""
+        },
         r.body
     );
     task.settings.config.scan(&preview)?;
     task.approve(&preview)?;
     task.check()?;
     let (tx, rx) = mpsc::channel();
+    let progress = task.progress_sender();
     std::thread::spawn(move || {
         let response = (|| -> Result<String> {
             let mut builder = Client::builder();
@@ -209,49 +251,213 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
                 req = req.header(k, v)
             }
             if let Some(k) = key {
-                req = req.bearer_auth(k)
+                req = match c.provider {
+                    Provider::Openai => req.bearer_auth(k),
+                    Provider::Anthropic => req
+                        .header("x-api-key", k)
+                        .header("anthropic-version", "2023-06-01"),
+                }
             }
             let response = req.body(r.body).send()?;
             ensure!(response.status().is_success(), "HTTP 请求失败");
+            if ai && c.stream {
+                return stream_text(response, c.provider, |n| {
+                    progress
+                        .send(crate::app::Event::Info(format!("[AI] 已接收 {n} 字节")))
+                        .map_err(|_| anyhow::anyhow!("取消"))
+                });
+            }
             let mut text = String::new();
             response.take(FILE + 1).read_to_string(&mut text)?;
             ensure!(text.len() <= FILE as usize, "响应超额");
+            if ai {
+                return response_text(&serde_json::from_str(&text)?, c.provider);
+            }
             Ok(text)
         })();
-        let _ = tx.send(response.map_err(|_| anyhow::anyhow!("网络失败、超时或响应过大")));
+        let _ = tx
+            .send(response.map_err(|_| anyhow::anyhow!("网络或 HTTP 失败、超时、响应无效或超额")));
     });
     let text = task.wait(rx)??;
     task.settings.config.scan(&text)?;
     Ok(text)
 }
-const API: &str = "Return only a JSON object with name (ASCII slug), description and source (JavaScript string). Define async function main() returning a JSON value. Await each API: fs.list(relativePath), fs.readText(relativePath), fs.writeText(relativePath,text), io.print(text), io.ask(prompt), system.usage(), net.request({url,method,body,headers}), ai.ask(text). No network after local reads or input. No imports or shell. Host previews writes.";
+pub fn init_prompt(dir: &Path) -> Result<()> {
+    let path = dir.join("system_prompt.md");
+    match path.symlink_metadata() {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    use std::io::Write;
+    let mut f = tempfile::NamedTempFile::new_in(dir)?;
+    f.write_all(include_bytes!("../system_prompt.md"))?;
+    match f.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn read_prompt(dir: &Path, c: &Config) -> Result<String> {
+    let path = dir.join("system_prompt.md");
+    ensure!(path.symlink_metadata()?.is_file(), "提示词必须是普通文件");
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(FILE + 1)
+        .read_to_string(&mut text)?;
+    ensure!(
+        text.len() <= FILE as usize && !text.trim().is_empty(),
+        "提示词为空或超额"
+    );
+    c.scan(&text)?;
+    Ok(text)
+}
+
 pub fn chat(task: &mut Task, text: &str, generate: bool) -> Result<String> {
     let c = &task.settings.config;
     c.scan(text)?;
     ensure!(
         !c.model.is_empty(),
-        "请配置 ~/.intrunner/config.json 的 endpoint 和 model"
+        "请配置 主程序旁 data/config.json 的 endpoint 和 model"
     );
-    let mut messages = vec![];
-    if generate {
-        messages.push(json!({"role":"system","content":API}));
+    let prompt = generate
+        .then(|| {
+            read_prompt(&task.settings.dir, c)
+                .map(|p| format!("{p}\n{}", include_str!("../test_contract.md")))
+                .context("请检查 data/system_prompt.md 的内容、编码与权限")
+        })
+        .transpose()?;
+    let mut body =
+        json!({"model":c.model,"messages":[{"role":"user","content":text}],"stream":c.stream});
+    match c.provider {
+        Provider::Openai => {
+            body["max_completion_tokens"] = json!(c.max_tokens);
+            if let Some(prompt) = prompt {
+                body["messages"] =
+                    json!([{"role":"system","content":prompt},{"role":"user","content":text}]);
+            }
+        }
+        Provider::Anthropic => {
+            body["max_tokens"] = json!(c.max_tokens);
+            if let Some(prompt) = prompt {
+                body["system"] = json!(prompt);
+            }
+        }
     }
-    messages.push(json!({"role":"user","content":text}));
-    let r = Request {
-        url: c.endpoint.clone(),
-        method: "POST".into(),
-        headers: [("content-type".into(), "application/json".into())].into(),
-        body: json!({"model":c.model,"messages":messages}).to_string(),
-    };
-    let response: Value = serde_json::from_str(&send(task, r, true)?).context("模型响应无效")?;
-    let msg = &response["choices"][0]["message"];
+    send(
+        task,
+        Request {
+            url: c.endpoint.clone(),
+            method: "POST".into(),
+            headers: [("content-type".into(), "application/json".into())].into(),
+            body: body.to_string(),
+        },
+        true,
+    )
+}
+fn text_block(block: &Value) -> Result<&str> {
+    ensure!(block["type"] == "text", "非文本块");
+    block["text"].as_str().context("缺少文本")
+}
+fn check_stop(reason: &Value) -> Result<()> {
     ensure!(
-        msg["tool_calls"].is_null() && msg["refusal"].is_null(),
-        "不支持的模型响应"
+        reason.is_null() || matches!(reason.as_str(), Some("stop" | "end_turn" | "stop_sequence")),
+        "模型未正常完成"
     );
-    let s = msg["content"].as_str().context("模型响应无正文")?;
-    task.settings.config.scan(s)?;
-    Ok(s.into())
+    Ok(())
+}
+fn response_text(v: &Value, provider: Provider) -> Result<String> {
+    ensure!(v["error"].is_null(), "模型错误");
+    match provider {
+        Provider::Openai => {
+            let choice = &v["choices"][0];
+            check_stop(&choice["finish_reason"])?;
+            let msg = &choice["message"];
+            ensure!(
+                msg["tool_calls"].is_null() && msg["refusal"].is_null(),
+                "拒绝或工具调用"
+            );
+            Ok(msg["content"].as_str().context("缺少正文")?.into())
+        }
+        Provider::Anthropic => {
+            check_stop(&v["stop_reason"])?;
+            let mut s = String::new();
+            for block in v["content"].as_array().context("缺少正文")? {
+                s.push_str(text_block(block)?)
+            }
+            ensure!(!s.is_empty(), "空响应");
+            Ok(s)
+        }
+    }
+}
+fn stream_text(
+    input: impl Read,
+    provider: Provider,
+    mut progress: impl FnMut(usize) -> Result<()>,
+) -> Result<String> {
+    let mut reader = BufReader::new(input.take(FILE + 1));
+    let mut text = String::new();
+    let mut data = String::new();
+    let mut bytes = 0;
+    let mut next = 1;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        bytes += n;
+        ensure!(n > 0 && bytes <= FILE as usize, "流中断或超额");
+        let line = line.trim_end_matches(['\r', '\n']);
+        if let Some(part) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(part.trim_start());
+        }
+        if !line.is_empty() || data.is_empty() {
+            continue;
+        }
+        if provider == Provider::Openai && data == "[DONE]" {
+            break;
+        }
+        let v: Value = serde_json::from_str(&data)?;
+        data.clear();
+        ensure!(v["error"].is_null(), "服务错误");
+        match provider {
+            Provider::Openai => {
+                let choices = v["choices"].as_array().context("无 choices")?;
+                if choices.is_empty() {
+                    continue;
+                }
+                let ch = &choices[0];
+                check_stop(&ch["finish_reason"])?;
+                let d = &ch["delta"];
+                ensure!(
+                    d["tool_calls"].is_null() && d["refusal"].is_null(),
+                    "不支持工具或拒绝"
+                );
+                if let Some(chunk) = d["content"].as_str() {
+                    text.push_str(chunk)
+                }
+            }
+            Provider::Anthropic => match v["type"].as_str() {
+                Some("message_stop") => break,
+                Some("message_start" | "ping" | "content_block_stop") => (),
+                Some("content_block_start") => text.push_str(text_block(&v["content_block"])?),
+                Some("content_block_delta") => {
+                    ensure!(v["delta"]["type"] == "text_delta", "非文本增量");
+                    text.push_str(v["delta"]["text"].as_str().context("缺少增量")?);
+                }
+                Some("message_delta") => check_stop(&v["delta"]["stop_reason"])?,
+                _ => anyhow::bail!("未知事件"),
+            },
+        }
+        if text.len() >= next {
+            progress(text.len())?;
+            next = text.len() + 4096;
+        }
+    }
+    ensure!(!text.is_empty(), "空响应");
+    Ok(text)
 }
 pub fn generate(task: &mut Task, text: &str) -> Result<Script> {
     serde_json::from_str(&chat(task, text, true)?).context("模型必须仅返回脚本 JSON")
@@ -298,4 +504,23 @@ mod tests {
             assert!(r.validate(&c, false).is_err());
         }
     }
+}
+
+#[test]
+fn reload_prompt_without_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = Config::default();
+    init_prompt(root).unwrap();
+    assert_eq!(
+        read_prompt(root, &config).unwrap(),
+        include_str!("../system_prompt.md")
+    );
+    for value in ["修改提示词", "第二版"] {
+        std::fs::write(root.join("system_prompt.md"), value).unwrap();
+        init_prompt(root).unwrap();
+        assert_eq!(read_prompt(root, &config).unwrap(), value);
+    }
+    std::fs::write(root.join("system_prompt.md"), " ").unwrap();
+    assert!(read_prompt(root, &config).is_err());
 }

@@ -1,5 +1,6 @@
 mod ai;
 mod app;
+mod checks;
 mod files;
 mod host;
 mod runtime;
@@ -26,9 +27,18 @@ struct Args {
 }
 #[derive(Subcommand, Clone)]
 enum Command {
-    Generate { task: String },
-    Run { script: String },
+    Generate {
+        task: String,
+    },
+    Run {
+        script: String,
+    },
+    Test {
+        script: String,
+    },
     List,
+    /// Import legacy scripts, configuration and statistics without overwriting files
+    Migrate,
     Tui,
 }
 fn random() -> Result<u64> {
@@ -41,8 +51,10 @@ fn random() -> Result<u64> {
 fn main() -> Result<()> {
     let args = Args::parse();
     let dir = app::private_dir()?;
+    ai::init_prompt(&dir)?;
     let config = ai::Config::load(&dir)?;
     let settings = app::Settings {
+        library: app::library_dir()?,
         dir,
         config,
         root: args.workdir,
@@ -51,6 +63,7 @@ fn main() -> Result<()> {
         fuel: args.fuel,
     };
     match args.cmd {
+        Command::Migrate => println!("已导入 {} 个文件", settings.migrate()?),
         Command::List => {
             for name in settings.list()? {
                 println!("{name}")

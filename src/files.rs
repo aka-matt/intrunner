@@ -8,7 +8,7 @@ use std::{
 
 pub const FILE: u64 = 1 << 20;
 
-fn allowed(name: &str) -> bool {
+pub fn allowed(name: &str) -> bool {
     let s = name.to_lowercase();
     let stem = s.split('.').next().unwrap_or("");
     !s.is_empty()
@@ -71,15 +71,15 @@ fn directory(d: &Dir, name: &str) -> Result<Dir> {
     );
     Ok(next)
 }
-pub struct Workspace(Dir);
+pub struct Workspace(Dir, Vec<(u64, u64)>);
 pub type Snapshot = (String, u64, u64);
 impl Workspace {
-    pub fn open(root: &Path, private: &Path) -> Result<Self> {
+    pub fn open(root: &Path, private: &[&Path]) -> Result<Self> {
         let abs = std::path::absolute(root)?;
         let p = root.canonicalize()?;
         ensure!(
             p.parent().is_some()
-                && !p.starts_with(private)
+                && !private.iter().any(|path| p.starts_with(path))
                 && p != std::env::home_dir().context("home")?.canonicalize()?,
             "禁止使用该工作目录"
         );
@@ -164,13 +164,22 @@ impl Workspace {
             ensure!(regular(&m) && m.is_dir(), "目录类型不安全");
             dir = dir.open_dir_nofollow(part)?;
         }
-        Ok(Self(dir))
+        let mut blocked = Vec::new();
+        for path in private {
+            let protected = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
+            blocked.push(identity(&protected.dir_metadata()?));
+        }
+        Ok(Self(dir, blocked))
     }
     fn dir(&self, path: &str) -> Result<Dir> {
         let mut d = self.0.try_clone()?;
         if path != "." {
             for s in path.split('/') {
                 d = directory(&d, s)?;
+                ensure!(
+                    !self.1.contains(&identity(&d.dir_metadata()?)),
+                    "禁止访问程序私有目录"
+                );
             }
         }
         Ok(d)
@@ -192,7 +201,12 @@ impl Workspace {
                 continue;
             }
             if m.is_dir() {
-                directory(&d, &n)?;
+                if self
+                    .1
+                    .contains(&identity(&directory(&d, &n)?.dir_metadata()?))
+                {
+                    continue;
+                }
             } else {
                 open_file(&d, &n)?;
             }
@@ -299,8 +313,25 @@ mod tests {
     fn workspace() -> (tempfile::TempDir, Workspace) {
         let tmp = tempfile::tempdir_in(".").unwrap();
         let path = tmp.path().canonicalize().unwrap();
-        let w = Workspace::open(&path, &path.join(".intrunner")).unwrap();
+        let w = Workspace::open(&path, &[]).unwrap();
         (tmp, w)
+    }
+    #[test]
+    fn protect_install_data() {
+        let (tmp, _) = workspace();
+        let root = tmp.path().canonicalize().unwrap();
+        let dirs = [root.join("data"), root.join("scripts")];
+        for path in &dirs {
+            fs::create_dir(path).unwrap();
+        }
+        let private = [dirs[0].as_path(), dirs[1].as_path()];
+        let w = Workspace::open(&root, &private).unwrap();
+        assert!(w.list(".").unwrap().is_empty());
+        for path in private {
+            assert!(Workspace::open(path, &private).is_err());
+        }
+        assert!(w.snapshot("data/config.json").is_err());
+        assert!(w.snapshot("scripts/demo.js").is_err());
     }
     #[test]
     fn reject_paths_and_links() {
@@ -333,7 +364,7 @@ mod tests {
             symlink(".", tmp.path().join("loop")).unwrap();
             assert!(w.snapshot("s").is_err());
             assert!(w.snapshot("loop/missing").is_err());
-            assert!(Workspace::open(Path::new("/"), tmp.path()).is_err());
+            assert!(Workspace::open(Path::new("/"), &[tmp.path()]).is_err());
         }
     }
     #[test]

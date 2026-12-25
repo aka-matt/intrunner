@@ -2,6 +2,15 @@
 
 Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb/tree/e5474ac9121e949be6c1de8c71cf2e58aa5415dc) 执行 JavaScript。CLI 和 Ratatui 共用脚本库、任务控制器和权限检查。实验版仅用于受控测试目录。
 
+## 工作目录与脚本库
+
+`--workdir` 指定程序执行任务的工作目录，默认使用启动时的当前目录。相对路径、输入和报告均以它为基准。脚本库固定为可执行文件旁的 `scripts/`，切换工作目录不影响库。主程序所在目录需要可写。
+
+- `run count-lines` 加载主程序旁的 `scripts/count-lines.js`。同名 `count-lines.meta.json` 存放说明、版本和摘要。可手动放入已有 JS，无元数据时需重新审阅。
+- `run ./count-lines.js` 运行工作目录里的外部脚本。选择另存后复制到脚本库，原文件保留。脚本本身不能通过 fs 访问脚本库。
+- 升级时执行 `./intrunner migrate` 从 `~/.intrunner/` 导入旧脚本、配置、CA 证书和任务统计，跳过已有文件并保留旧文件。正常运行只使用主程序旁的 `data/` 和 `scripts/`，脚本无法访问这两个目录。
+- Debug 和 Release 各有独立脚本库与 data 目录。开发时 `cargo clean` 会删除 target 里的脚本库。长期使用请将两个可执行文件及 scripts、data 一起放到固定的用户可写目录。
+
 ## 离线试用
 
 解压对应平台的 ZIP，保持 `intrunner` 和 `intrunner_worker` 同目录。Windows 使用对应的 `.exe`。Linux 需要兼容的 glibc。在交互终端中执行以下命令。
@@ -19,28 +28,53 @@ Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb
 
 CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin 或 stderr 非交互时拒绝输入与授权，失败返回非零。脚本路径以工作区为基准，使用正斜杠。请勿在脚本提问时输入密钥。
 
+## 自动测试和回归
+
+生成时会在自定义系统提示词后追加 [测试格式要求](test_contract.md)。模型必须同时返回 JS 和 1–12 个测试用例。每例由独立的 jillclimb 执行器编译并运行，文件和用户输入由内存模拟，禁止真实网络和 AI 调用。用例共享测试阶段的执行时限和输出额度。测试结束后显示报告和源码，全部通过才能确认正式执行。正式执行仍会逐次申请权限。
+
+选择保存后，脚本库会同时写入 `名称.js`、`名称.meta.json` 和 `名称.test.json`。运行有配套测试的脚本会自动回归；旧脚本没有测试文件时仍可直接审阅运行。仅测试时在 TUI 选中脚本按 t，或执行以下命令。
+
+```sh
+./intrunner --workdir ./examples test ./count-lines.js
+./intrunner test count-lines
+```
+
+[示例用例](examples/count-lines.test.json) 是一个 JSON 数组。每例通过 files 提供模拟文件、inputs 顺序回答 io.ask，expected 必须与返回值一致，writes 匹配所有写过的文件及最终内容，output 匹配 io.print 字符串序列。测试仅覆盖这些模拟场景，无法证明模型理解了需求。请审阅用例和源码。需要真实外部服务的路径会测试失败。
+
+## 修改生成提示词
+
+启动时若主程序旁的 `data/system_prompt.md` 不存在，程序会从构建时的默认模板 [system_prompt.md](system_prompt.md) 创建它。直接编辑 `data/system_prompt.md` 并保存为 UTF-8，CLI 和已打开的 TUI 在下次生成时都会重新读取。已有文件不会被覆盖。请保留脚本 JSON 返回格式要求，勿写入凭据。该提示词只用于生成脚本，不影响脚本内的 `ai.ask()`。
+
 ## 接入模型
 
-运行一次 `intrunner list` 初始化当前用户主目录中的 `.intrunner`，Unix 权限须为 0700。在该目录创建 `config.json`，按实际服务替换地址和模型。
+运行一次 `intrunner list` 初始化主程序旁的 `data` 和 `scripts` 目录。将 `config.example.json` 复制到该程序的 `data/config.json`，填写实际密钥和可用的模型 ID，重启程序读取配置。Unix 下建议配置文件权限为 0600，目录须为 0700。明文密钥仅供本地测试，不要提交或分享实际配置。
 
 ```json
 {
-  "endpoint": "https://model.example.org/v1/chat/completions",
-  "model": "your-model",
-  "key_env": "OPENAI_API_KEY",
-  "timeout": 20,
-  "targets": ["https://api.example.org/status"],
-  "sensitive": ["internal-project-code"]
+  "provider": "openai",
+  "api_key": "",
+  "model": "gpt-4.1-mini",
+  "stream": true,
+  "max_tokens": 4096,
+  "timeout": 60,
+  "endpoint": "",
+  "key_env": "",
+  "targets": [],
+  "sensitive": [],
+  "trust_private_ca": false
 }
 ```
 
-在主进程环境中设置 `key_env` 指定的凭据。默认不联网。可选的 `trust_private_ca` 默认为 false，启用时额外信任私有目录里的 `ca.pem`，仅应使用自己信任的证书。
+- `provider` 选择 `openai`（[Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)）或 `anthropic`（[Messages](https://platform.claude.com/docs/en/api/messages/create)）。切换时同时修改模型和密钥。留空的 endpoint 自动选择官方完整地址。第三方兼容服务需填完整 HTTPS 接口地址，密钥将发往此地址。
+- `stream` 为 true 时逐事件读取 SSE，显示接收进度，收到结束标记并通过校验后展示完整内容。false 使用普通 JSON。两种模式均用于生成脚本和 ai.ask。只处理文本，不支持工具调用和思维块。
+- `max_tokens` 对应 OpenAI 的 max_completion_tokens 或 Anthropic 的 max_tokens。timeout 是整个请求的秒数，含流式读取，允许 1–120 秒。
+- `api_key` 优先，留空时读取 key_env 指定的环境变量，默认分别为 OPENAI_API_KEY 或 ANTHROPIC_API_KEY。授权预览隐藏密钥。trust_private_ca 仅在需要额外信任 `data/ca.pem` 时启用。
 
 ```sh
 ./intrunner --workdir ./examples generate "统计 notes.txt 非空行数，询问标题，写入 report.txt"
 ```
 
-初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文仅包含 `name`、`description`、`source` 三个字符串字段组成的 JSON 对象，源码定义 `async function main()`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。每次运行均需重新审阅并授权。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `last-task.json`。
+初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文包含 `name`、`description`、`source` 三个字符串和 `tests` 数组的 JSON 对象，源码定义 `async function main()`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。每次运行均需重新审阅并授权。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `data/last-task.json`。
 
 ## JS API 和边界
 
