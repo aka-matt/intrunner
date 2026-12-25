@@ -1,0 +1,63 @@
+mod ai;
+mod app;
+mod files;
+mod host;
+mod runtime;
+mod ui;
+
+use anyhow::{Result, ensure};
+use clap::{Parser, Subcommand};
+use ring::rand::{SecureRandom, SystemRandom};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    #[arg(long, default_value = ".")]
+    workdir: PathBuf,
+    #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u64).range(1..=600))]
+    seconds: u64,
+    #[arg(long,default_value_t=64,value_parser=clap::value_parser!(u64).range(1..=1024))]
+    memory_mib: u64,
+    #[arg(long,default_value_t=1_000_000,value_parser=clap::value_parser!(u64).range(1..))]
+    fuel: u64,
+    #[command(subcommand)]
+    cmd: Command,
+}
+#[derive(Subcommand, Clone)]
+enum Command {
+    Generate { task: String },
+    Run { script: String },
+    List,
+    Tui,
+}
+fn random() -> Result<u64> {
+    let mut b = [0; 8];
+    SystemRandom::new()
+        .fill(&mut b)
+        .map_err(|_| anyhow::anyhow!("随机数不可用"))?;
+    Ok(u64::from_le_bytes(b))
+}
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let dir = app::private_dir()?;
+    let config = ai::Config::load(&dir)?;
+    let settings = app::Settings {
+        dir,
+        config,
+        root: args.workdir,
+        seconds: args.seconds,
+        memory: args.memory_mib << 20,
+        fuel: args.fuel,
+    };
+    match args.cmd {
+        Command::List => {
+            for name in settings.list()? {
+                println!("{name}")
+            }
+        }
+        Command::Tui => ui::tui(settings)?,
+        command => ensure!(ui::cli(settings, command)?, "任务失败"),
+    }
+    Ok(())
+}

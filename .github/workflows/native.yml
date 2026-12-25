@@ -1,0 +1,69 @@
+name: Native MVP
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.101.0
+  PYTHONUTF8: "1"
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - uses: bazel-contrib/setup-bazel@0.15.0
+      - run: runtime/build.sh release
+      - run: python3 tests/worker.py target/release/intrunner_worker
+      - if: runner.os == 'Linux'
+        run: |
+          python3 runtime/export.py target/jillclimb
+          tar -C target/native -czf target/native.tar.gz Cargo.toml crates
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bazel-source
+          path: |
+            target/native.tar.gz
+            target/jillclimb/LICENSE
+            target/jillclimb/NOTICE
+            target/jillclimb/jillclimb/runtime/builtins/lunar/vendor/icu4x/LICENSE
+            target/jillclimb/jillclimb/runtime/builtins/time_zone/LICENSE
+      - run: cargo test --locked && cargo build --release --locked
+      - run: INTRUNNER_TEST_WORKER=target/release/intrunner_worker cargo test --locked native_round_trip -- --ignored
+      - run: python3 tests/terminal.py target/release/intrunner
+      - run: python3 runtime/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intrunner-${{ matrix.os }}
+          path: target/intrunner-*.zip
+  windows:
+    runs-on: windows-2025
+    needs: unix
+    if: always() && !cancelled()
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: cargo test --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: bazel-source
+          path: target
+      - run: |
+          mkdir target/native
+          tar -C target/native -xzf target/native.tar.gz
+          cargo test --manifest-path target/native/Cargo.toml --offline -p intrunner_worker --test example
+      - run: cargo build --release --locked
+      - run: |
+          Copy-Item target/native/target/debug/intrunner_worker.exe target/release/
+          python tests/worker.py target/release/intrunner_worker.exe
+          $env:INTRUNNER_TEST_WORKER = "target/release/intrunner_worker.exe"
+          cargo test --locked native_round_trip -- --ignored
+          python runtime/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intrunner-windows
+          path: target/intrunner-*.zip
