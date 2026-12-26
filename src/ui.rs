@@ -125,6 +125,7 @@ pub fn cli(settings: Settings, cmd: Command) -> Result<bool> {
 enum Mode {
     Generate,
     Local,
+    Resume,
     Answer(Sender<String>),
 }
 struct Dialog {
@@ -254,7 +255,7 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 settings.memory >> 20,
                 settings.fuel
             );
-            let keys = "g 生成  r 本地  t 测试  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
+            let keys = "g 生成  d 草稿  r 本地  t 测试  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
             f.render_widget(Paragraph::new(format!("{budget}\n{keys}")).cyan(), bar);
             if let Some(d) = dialog.as_mut() {
                 let area = if d.label == app::REVIEW {
@@ -271,7 +272,9 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                     })
                 };
                 f.render_widget(Clear, area);
-                let title = if d.confirm {
+                let title = if d.confirm && d.label.ends_with("允许单次发送？") {
+                    " 允许单次发送？ · PgUp/Dn 查看正文 · y + Enter 同意 · 默认拒绝 "
+                } else if d.confirm {
                     " 宿主确认 · y + Enter 同意 · 默认拒绝 "
                 } else {
                     " 输入 · Enter 提交 · Esc 取消 "
@@ -315,6 +318,7 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                             let _ = reply.send(d.buf);
                         }
                         Mode::Generate => command = Some(Command::Generate { task: d.buf }),
+                        Mode::Resume => command = Some(Command::Resume { name: d.buf }),
                         Mode::Local => command = Some(Command::Run { script: d.buf }),
                     }
                 }
@@ -328,6 +332,18 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 K::Char('q') => break,
                 K::Char('g') => {
                     dialog = Some(Dialog::new(Mode::Generate, "任务需求".into(), false))
+                }
+                K::Char('d') => {
+                    let names = settings.drafts()?;
+                    if names.is_empty() {
+                        log = "暂无草稿".into();
+                    } else {
+                        dialog = Some(Dialog::new(
+                            Mode::Resume,
+                            format!("恢复草稿 · 输入名称\n{}", names.join("\n")),
+                            false,
+                        ))
+                    }
                 }
                 K::Char('r') => {
                     dialog = Some(Dialog::new(Mode::Local, "本地脚本路径".into(), false))

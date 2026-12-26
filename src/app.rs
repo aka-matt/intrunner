@@ -26,7 +26,7 @@ pub fn library_dir() -> Result<PathBuf> {
     init_dir(std::env::current_exe()?.with_file_name("scripts"))
         .context("无法打开主程序旁的 scripts 目录")
 }
-fn init_dir(path: PathBuf) -> Result<PathBuf> {
+pub(crate) fn init_dir(path: PathBuf) -> Result<PathBuf> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -224,6 +224,74 @@ impl Settings {
         ))
     }
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attempt {
+    round: usize,
+    passed: usize,
+    failed: usize,
+    failures: serde_json::Value,
+    source_hash: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Draft {
+    requirement: String,
+    script: Script,
+    history: Vec<Attempt>,
+}
+impl Settings {
+    fn draft_dir(&self) -> Result<PathBuf> {
+        init_dir(self.dir.join("drafts"))
+    }
+    pub fn drafts(&self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for e in fs::read_dir(self.draft_dir()?)? {
+            let e = e?;
+            if e.file_type()?.is_dir()
+                && let Some(s) = e.file_name().to_str()
+                && valid(s)
+                && self.config.scan(s).is_ok()
+            {
+                names.push(s.to_owned())
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+    fn save_draft(
+        &self,
+        name: &str,
+        requirement: &str,
+        script: &Script,
+        history: &[Attempt],
+    ) -> Result<()> {
+        ensure!(valid(name), "无效草稿名");
+        self.config.scan(name)?;
+        let dir = self.draft_dir()?;
+        let dst = dir.join(name);
+        ensure!(!dst.try_exists()?, "同名草稿已存在");
+        let data=serde_json::json!({"requirement":requirement,"script":{"name":script.name,"description":script.description,"tests":script.tests,"source":""},"history":history}).to_string();
+        ensure!(data.len() <= FILE as usize, "草稿过大");
+        self.config.scan(&data)?;
+        let tmp = tempfile::tempdir_in(&dir)?;
+        fs::write(tmp.path().join("script.js"), &script.source)?;
+        fs::write(tmp.path().join("draft.json"), data)?;
+        fs::rename(tmp.path(), dst)?;
+        Ok(())
+    }
+    fn resume(&self, name: &str) -> Result<Draft> {
+        ensure!(valid(name), "无效草稿名");
+        let d = self.draft_dir()?.join(name);
+        ensure!(d.symlink_metadata()?.is_dir(), "草稿目录无效");
+        let data = String::from_utf8(read_record(d.join("draft.json"))?)?;
+        self.config.scan(&data)?;
+        let mut draft: Draft = serde_json::from_str(&data)?;
+        draft.script.source = String::from_utf8(read_record(d.join("script.js"))?)?;
+        Ok(draft)
+    }
+}
+
 pub const REVIEW: &str = "运行上方源码？";
 pub enum Event {
     Info(String),
@@ -253,6 +321,7 @@ pub struct Task {
     start: Instant,
     paused: Duration,
     decisions: Vec<bool>,
+    repairs: u8,
 }
 impl Task {
     pub fn progress_sender(&self) -> Sender<Event> {
@@ -334,7 +403,7 @@ impl Task {
         let record = serde_json::json!({
             "status":status,"elapsed_ms":self.elapsed().as_millis(),"fuel":self.fuel,
             "memory_bytes":self.memory,"output_bytes":self.output,"writes":self.written.len(),
-            "approvals":self.decisions
+            "approvals":self.decisions,"repair_rounds":self.repairs
         });
         let mut f = tempfile::NamedTempFile::new_in(&self.settings.dir)?;
         serde_json::to_writer(&mut f, &record)?;
@@ -343,12 +412,25 @@ impl Task {
     }
     fn execute(&mut self, cmd: Command) -> Result<()> {
         let only = matches!(cmd, Command::Test { .. });
-        let generated = matches!(cmd, Command::Generate { .. });
+        let mut requirement = None;
+        let mut history = Vec::<Attempt>::new();
+        let mut guidance = String::new();
+
         let (mut script, changed) = match cmd {
+            Command::Resume { name } => {
+                let draft = self.settings.resume(&name)?;
+                self.info(format!("恢复草稿 {name} · {}", draft.requirement));
+                requirement = Some(draft.requirement);
+                history = draft.history;
+
+                (draft.script, true)
+            }
             Command::Generate { task } => {
                 self.settings.config.scan(&task)?;
                 self.info(format!("需求  {task}"));
-                (crate::ai::generate(self, &task)?, false)
+                let script = crate::ai::generate(self, &task)?;
+                requirement = Some(task);
+                (script, false)
             }
             Command::Run { script } | Command::Test { script } if valid(&script) => {
                 self.settings.load(&script)?
@@ -374,26 +456,102 @@ impl Task {
             }
             _ => unreachable!(),
         };
-        script.validate(&self.settings.config)?;
         if changed {
             self.info("警告：源码摘要已改变，请重新审阅")
         }
-        let review = format!(
-            "{} · {}\n{}\n── 源码结束 ──",
-            script.name, script.description, script.source
-        );
-        self.settings.config.scan(&review)?;
-        if generated || only || !script.tests.is_empty() {
-            self.info("正在执行模拟测试（无真实文件或网络访问）");
-            let result = crate::checks::run(self, &script.source, &script.tests);
-            self.info(review);
-            result?;
-            if only {
-                return Ok(());
+        loop {
+            script.validate(&self.settings.config)?;
+            let review = format!(
+                "{} · {}\n{}\n── 源码结束 ──",
+                script.name, script.description, script.source
+            );
+            self.settings.config.scan(&review)?;
+            if requirement.is_none() && !only && script.tests.is_empty() {
+                self.info(review);
+                break;
             }
-            self.output = 0;
-        } else {
+            self.info("正在执行模拟测试（无真实文件或网络访问）");
+            let failures = crate::checks::run(self, &script.source, &script.tests)?;
             self.info(review);
+            if failures.is_empty() {
+                if only {
+                    return Ok(());
+                }
+                self.output = 0;
+                break;
+            }
+            let Some(task) = requirement.as_deref() else {
+                bail!("测试未全部通过，已停止")
+            };
+            let limit = self.settings.config.max_repairs;
+            let summary = serde_json::to_value(&failures)?;
+            let repeat = history
+                .iter()
+                .rev()
+                .take_while(|h| h.failures == summary)
+                .count()
+                + 1;
+            let exhausted = self.repairs >= limit;
+            let blocked = repeat >= 3;
+            let reason = if exhausted {
+                "已达修复上限或已关闭"
+            } else if blocked {
+                "重复失败，请追加指导"
+            } else if repeat == 2 {
+                "连续两次失败相同"
+            } else {
+                "测试失败"
+            };
+            let choices = if exhausted {
+                ""
+            } else if blocked {
+                "2 追加指导  "
+            } else {
+                "1 自动修复  2 追加指导  "
+            };
+            let choice=self.prompt(&format!("修复选择 · {reason} · 已修复 {}/{limit} · 相同失败 {repeat} 次\n{choices}3 保存草稿  4 停止（默认）",self.repairs),false)?;
+            let current = Attempt {
+                round: history.last().map_or(1, |h| h.round.saturating_add(1)),
+                passed: script.tests.len() - failures.len(),
+                failed: failures.len(),
+                failures: summary,
+                source_hash: digest(&script.source),
+            };
+            match choice.as_str() {
+                "3" => {
+                    let name = self.prompt("草稿名称（使用新名称）", false)?;
+
+                    self.check()?;
+                    self.settings.save_draft(&name, task, &script, &history)?;
+                    self.info(format!("草稿已保存 · resume {name} · 未正式运行"));
+                    return Ok(());
+                }
+                "2" if !exhausted => {
+                    guidance = self.prompt("修复指导（将发送给模型，勿输入敏感信息）", false)?;
+                    ensure!(!guidance.trim().is_empty(), "指导不能为空");
+                    self.settings.config.scan(&guidance)?;
+                }
+                "1" if !exhausted && !blocked => (),
+                _ => bail!("测试未通过，已停止"),
+            }
+            self.info(format!(
+                "AI 修复 {}/{limit} · 将发送需求、源码、固定测试、模拟差异、修复历史和指导",
+                self.repairs + 1
+            ));
+            script.source = crate::ai::repair(
+                self,
+                task,
+                &script,
+                &failures,
+                &history,
+                &guidance,
+                self.repairs + 1,
+            )?;
+            history.push(current);
+            if history.len() > 8 {
+                history.remove(0);
+            }
+            self.repairs += 1;
         }
         self.approve(REVIEW)?;
         self.start = Instant::now();
@@ -435,6 +593,7 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
                 start: Instant::now(),
                 paused: Duration::ZERO,
                 decisions: vec![],
+                repairs: 0,
             };
             let r = task.execute(cmd);
             if task.audit(&r).is_err() {
@@ -469,7 +628,7 @@ mod tests {
             root: tmp.path().into(),
             seconds: 10,
             memory: 64 << 20,
-            fuel: 1_000_000,
+            fuel: 2_000_000,
             config: Config::default(),
         };
         let script = || Script {
@@ -504,7 +663,7 @@ mod tests {
             root: root.clone(),
             seconds: 10,
             memory: 64 << 20,
-            fuel: 1_000_000,
+            fuel: 2_000_000,
             config: Config::default(),
         };
         fs::create_dir(&settings.dir).unwrap();

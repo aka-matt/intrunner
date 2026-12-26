@@ -1,0 +1,1 @@
+fs.list(path) returns sorted names. fs.entries(path) returns sorted {name,dir:boolean} children. Start at "." and join with "/" without leading "./". fs.readText(path) returns UTF-8. fs.writeText(path,text) requests approval. Only relative workspace paths.

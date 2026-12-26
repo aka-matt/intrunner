@@ -8,7 +8,7 @@ const __step = (() => {
       queue.push({message: stringify([op, args]), resolve});
     });
   }
-  globalThis.fs = {entries: method("entries"), yamlKeys: method("yamlKeys"), readText: method("read"), list: method("list"), writeText: method("write")};
+  globalThis.fs = {pomInfo: method("pomInfo"), entries: method("entries"), yamlKeys: method("yamlKeys"), readText: method("read"), list: method("list"), writeText: method("write")};
   globalThis.io = {print: method("print"), ask: method("ask")};
   globalThis.system = {usage: method("usage")};
   globalThis.net = {request: method("net")};

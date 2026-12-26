@@ -305,18 +305,126 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
     task.settings.config.scan(&text)?;
     Ok(text)
 }
-pub fn init_prompt(dir: &Path) -> Result<()> {
-    init_file(dir.join("system_prompt.md"),include_bytes!("../system_prompt.md"))?;
-    init_file(dir.join("repair_prompt.md"),include_bytes!("../repair_prompt.md"))
+const MODULES: &[(&str, &str, &[&str])] = &[
+    (
+        "prompts/runtime.md",
+        include_str!("../prompts/runtime.md"),
+        &[],
+    ),
+    (
+        "prompts/coding_rules.md",
+        include_str!("../prompts/coding_rules.md"),
+        &[],
+    ),
+    (
+        "prompts/testing_rules.md",
+        include_str!("../prompts/testing_rules.md"),
+        &[],
+    ),
+    (
+        "prompts/output_rules.md",
+        include_str!("../prompts/output_rules.md"),
+        &[],
+    ),
+    (
+        "prompts/api/filesystem.md",
+        include_str!("../prompts/api/filesystem.md"),
+        &[],
+    ),
+    (
+        "prompts/api/io.md",
+        include_str!("../prompts/api/io.md"),
+        &[],
+    ),
+    (
+        "prompts/api/system.md",
+        include_str!("../prompts/api/system.md"),
+        &[],
+    ),
+    (
+        "prompts/api/yaml.md",
+        include_str!("../prompts/api/yaml.md"),
+        &["yaml", "yml"],
+    ),
+    (
+        "prompts/api/network.md",
+        include_str!("../prompts/api/network.md"),
+        &[
+            "net.request",
+            "http",
+            "网络",
+            "下载",
+            "请求",
+            "api",
+            "fetch",
+        ],
+    ),
+    (
+        "prompts/api/ai.md",
+        include_str!("../prompts/api/ai.md"),
+        &["ai.ask", "模型", "人工智能", "ai"],
+    ),
+    (
+        "prompts/api/pom.md",
+        include_str!("../prompts/api/pom.md"),
+        &["pom", "maven", "profile"],
+    ),
+];
+fn module_dirs(dir: &Path) -> Result<()> {
+    for name in ["prompts", "prompts/api"] {
+        let path = dir.join(name);
+        if !path.exists() {
+            std::fs::create_dir(&path)?;
+        }
+        ensure!(path.symlink_metadata()?.is_dir(), "提示词目录无效");
+    }
+    Ok(())
 }
-fn init_file(path:std::path::PathBuf, template:&[u8])->Result<()> {
+fn assemble(dir: &Path, c: &Config, file: &str, context: &str) -> Result<String> {
+    module_dirs(dir)?;
+    let mut prompt = read_prompt(dir, c, file)?;
+    let lower = context.to_lowercase();
+    for (name, _, keywords) in MODULES {
+        if keywords.is_empty()
+            || keywords.iter().any(|k| {
+                if matches!(*k, "ai" | "api") {
+                    lower
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| word == *k)
+                } else {
+                    lower.contains(k)
+                }
+            })
+        {
+            prompt.push('\n');
+            prompt.push_str(&read_prompt(dir, c, name)?);
+            ensure!(prompt.len() <= FILE as usize, "提示词过大");
+        }
+    }
+    Ok(prompt)
+}
+pub fn init_prompt(dir: &Path) -> Result<()> {
+    module_dirs(dir)?;
+    for (name, text, _) in MODULES {
+        init_file(dir.join(name), text.as_bytes())?;
+    }
+    init_file(
+        dir.join("system_prompt.md"),
+        include_bytes!("../system_prompt.md"),
+    )?;
+    init_file(
+        dir.join("repair_prompt.md"),
+        include_bytes!("../repair_prompt.md"),
+    )
+}
+fn init_file(path: std::path::PathBuf, template: &[u8]) -> Result<()> {
     match path.symlink_metadata() {
         Ok(_) => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
     use std::io::Write;
-    let mut f = tempfile::NamedTempFile::new_in(dir)?;
+    let mut f = tempfile::NamedTempFile::new_in(path.parent().context("提示词目录无效")?)?;
     f.write_all(template)?;
     match f.persist_noclobber(path) {
         Ok(_) => Ok(()),
@@ -325,7 +433,7 @@ fn init_file(path:std::path::PathBuf, template:&[u8])->Result<()> {
     }
 }
 
-fn read_prompt(dir: &Path, c: &Config, file:&str) -> Result<String> {
+fn read_prompt(dir: &Path, c: &Config, file: &str) -> Result<String> {
     let path = dir.join(file);
     ensure!(path.symlink_metadata()?.is_file(), "提示词必须是普通文件");
     let mut text = String::new();
@@ -528,21 +636,42 @@ fn stream_text(
     Ok(text)
 }
 pub fn generate(task: &mut Task, text: &str) -> Result<Script> {
-    let prompt=read_prompt(&task.settings.dir,&task.settings.config,"system_prompt.md")
-        .context("请检查 data/system_prompt.md 的内容、编码与权限")?;
-    let prompt=format!("{prompt}\n{}",include_str!("../test_contract.md"));
+    let prompt = assemble(
+        &task.settings.dir,
+        &task.settings.config,
+        "system_prompt.md",
+        text,
+    )
+    .context("请检查 data/system_prompt.md 的内容、编码与权限")?;
+    let prompt = format!("{prompt}\n{}", include_str!("../test_contract.md"));
     serde_json::from_str(&chat(task, text, Some(prompt))?).context("模型必须仅返回脚本 JSON")
 }
 
-pub fn repair(task:&mut Task, requirement:&str, script:&Script, failures:&[crate::checks::Failure])->Result<String>{
+pub fn repair(
+    task: &mut Task,
+    requirement: &str,
+    script: &Script,
+    failures: &[crate::checks::Failure],
+    history: &[crate::app::Attempt],
+    guidance: &str,
+    attempt: u8,
+) -> Result<String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Patch { source:String }
-    let prompt=read_prompt(&task.settings.dir,&task.settings.config,"repair_prompt.md")
-        .context("请检查 data/repair_prompt.md")?;
-    let input=json!({"requirement":requirement,"source":script.source,"tests":script.tests,"failures":failures});
-    let response=chat(task,&input.to_string(),Some(prompt))?;
-    let patch:Patch=serde_json::from_str(&response).context("修复响应必须是仅含 source 的 JSON，禁止修改测试")?;
+    struct Patch {
+        source: String,
+    }
+    let prompt = assemble(
+        &task.settings.dir,
+        &task.settings.config,
+        "repair_prompt.md",
+        &format!("{requirement} {} {guidance}", script.source),
+    )
+    .context("请检查 data/repair_prompt.md")?;
+    let input = json!({"requirement":requirement,"source":script.source,"tests":script.tests,"failures":failures,"previous_attempts":history,"guidance":guidance,"repair_attempt":attempt,"max_attempts":task.settings.config.max_repairs});
+    let response = chat(task, &input.to_string(), Some(prompt))?;
+    let patch: Patch = serde_json::from_str(&response)
+        .context("修复响应必须是仅含 source 的 JSON，禁止修改测试")?;
     Ok(patch.source)
 }
 
@@ -596,16 +725,19 @@ fn reload_prompt_without_overwrite() {
     let config = Config::default();
     init_prompt(root).unwrap();
     assert_eq!(
-        read_prompt(root, &config,"system_prompt.md").unwrap(),
+        read_prompt(root, &config, "system_prompt.md").unwrap(),
         include_str!("../system_prompt.md")
     );
     for value in ["修改提示词", "第二版"] {
         std::fs::write(root.join("system_prompt.md"), value).unwrap();
         init_prompt(root).unwrap();
-        assert_eq!(read_prompt(root, &config,"system_prompt.md").unwrap(), value);
+        assert_eq!(
+            read_prompt(root, &config, "system_prompt.md").unwrap(),
+            value
+        );
     }
     std::fs::write(root.join("system_prompt.md"), " ").unwrap();
-    assert!(read_prompt(root, &config,"system_prompt.md").is_err());
+    assert!(read_prompt(root, &config, "system_prompt.md").is_err());
 }
 
 #[test]
@@ -634,4 +766,29 @@ fn responses_requires_complete_matching_text() {
     ] {
         assert!(stream_text(invalid.as_bytes(), p, |_| Ok(())).is_err());
     }
+}
+
+#[test]
+fn shared_modules_are_selected_and_reloaded() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    init_prompt(dir).unwrap();
+    let c = Config::default();
+    for file in ["system_prompt.md", "repair_prompt.md"] {
+        let pom = assemble(dir, &c, file, "检查 Pom.xml").unwrap();
+        assert!(pom.contains("fs.pomInfo") && !pom.contains("fs.yamlKeys"));
+        let yaml = assemble(dir, &c, file, "read YAML").unwrap();
+        assert!(
+            yaml.contains("fs.yamlKeys")
+                && !yaml.contains("fs.pomInfo")
+                && !yaml.contains("ai.ask")
+        );
+    }
+    std::fs::write(dir.join("prompts/api/yaml.md"), "custom yaml").unwrap();
+    init_prompt(dir).unwrap();
+    assert!(
+        assemble(dir, &c, "repair_prompt.md", "yaml")
+            .unwrap()
+            .contains("custom yaml")
+    );
 }

@@ -1,0 +1,1 @@
+Use independent synthetic normal and boundary cases. Derive expectations from requirements. Before responding, trace every fixture against the code. Check exact returns, inputs consumed, print order, filenames, every output character and final newline. Resolve inconsistencies silently. Never include reasoning. Tests cannot access network or AI.

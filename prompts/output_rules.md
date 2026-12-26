@@ -1,0 +1,1 @@
+Use stable ordering, one shared row formatter, consistent separators and a defined final newline. Escape special characters for the requested format. Prefer a simple table without redundant headings unless requested.

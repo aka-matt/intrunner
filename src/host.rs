@@ -50,10 +50,15 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
             }
             return Ok(json!(names));
         }
-        "read" | "yamlKeys" => {
+        "read" | "yamlKeys" | "pomInfo" => {
             task.private = true;
             let text = task.fs.read(string(0)?)?;
             task.settings.config.scan(&text)?;
+            if op == "pomInfo" {
+                let info = crate::pom::info(&text)?;
+                task.settings.config.scan(&info.to_string())?;
+                return Ok(info);
+            }
             if op == "yamlKeys" {
                 let keys = crate::yaml::keys(&text)?;
                 for k in &keys {

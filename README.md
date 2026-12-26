@@ -41,9 +41,42 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 
 [示例用例](examples/count-lines.test.json) 是一个 JSON 数组。每例通过 files 提供模拟文件、inputs 顺序回答 io.ask，expected 必须与返回值一致，writes 匹配所有写过的文件及最终内容，output 匹配 io.print 字符串序列。测试仅覆盖这些模拟场景，无法证明模型理解了需求。请审阅用例和源码。需要真实外部服务的路径会测试失败。
 
-## 修改生成提示词
+## AI 迭代修复
 
-启动时若主程序旁的 `data/system_prompt.md` 不存在，程序会从构建时的默认模板 [system_prompt.md](system_prompt.md) 创建它。直接编辑 `data/system_prompt.md` 并保存为 UTF-8，CLI 和已打开的 TUI 在下次生成时都会重新读取。已有文件不会被覆盖。请保留脚本 JSON 返回格式要求，勿写入凭据。该提示词只用于生成脚本，不影响脚本内的 `ai.ask()`。
+在 CLI 执行 `generate` 或在 TUI 按 g。模拟测试失败后，程序会显示失败用例、本轮源码和操作菜单。输入数字并按 Enter。
+
+| 选项 | 操作 |
+| --- | --- |
+| 1 | 继续修复，先预览请求，再按 y 和 Enter 批准本次发送 |
+| 2 | 追加本轮指导，例如“空引用列表代表没有任何直接引用”。请勿填写敏感信息 |
+| 3 | 输入新名称保存草稿并结束任务，原草稿保留 |
+| 4 或空行 | 停止 |
+
+程序只在生成和恢复草稿时提供修复。每轮发送都要单独确认。TUI 可用 PgUp/PgDn 检查请求全文。拒绝授权或取消会直接结束任务。选择 2 后，指导会沿用到本次任务结束或输入新的指导。
+
+修复请求包括原需求、最新源码、固定测试、当前差异、指导和最近 8 次失败记录。历史记录含轮次、通过和失败数量、源码摘要及差异。文件差异提供文件名、首处不同的行列和期望与实际内容，返回值和打印输出也提供差异。每侧最多取 320 个字符，长行围绕差异截取，行号和列号从 1 开始。只取模拟测试数据，经过敏感内容检查，不附带真实工作区文件或原始异常日志。连续第二次出现相同失败会显示提示，第三次起需要追加指导才能继续。模型只能返回含 source 的 JSON 对象。修改测试的响应会被拒绝。新源码必须通过全部原始测试并经用户审阅后才能正式执行。
+
+`data/config.json` 的 `max_repairs` 允许 0–3，默认 3，设为 0 可关闭。初次生成不计入修复次数，各轮共用测试阶段的耗时和输出额度。达到上限仍可保存草稿。`data/last-task.json` 的 repair_rounds 记录本次收到有效修复 JSON 的轮数。已有脚本的 run/test、网络错误、响应格式错误和正式执行失败均不会自动触发修复。
+
+### 保存和继续草稿
+
+草稿位于可执行文件旁的 `data/drafts/<名称>/`。可编辑 script.js，draft.json 保留原始需求、脚本信息、测试和修复历史。草稿为明文，可能包含用户需求及模拟数据，请勿公开。草稿不会进入正式脚本列表。
+
+```sh
+./intrunner drafts
+./intrunner --workdir ./demo resume my-draft
+```
+
+TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额度，先重新运行固定测试，保留历史，不沿用授权。通过后可审阅、运行并保存为正式脚本。
+
+## 修改提示词
+
+启动时从内置模板补齐可执行文件旁 data 下缺少的文件。编辑 UTF-8 文本后，下次生成或修复时自动重读。已有自定义文件会保留。不要在提示词里填写凭据。
+
+- [system_prompt.md](system_prompt.md) 定义生成任务和 JSON 要求，程序另附 [测试契约](test_contract.md)。
+- [repair_prompt.md](repair_prompt.md) 要求定位差异、最小修改并保留通过的行为。
+- [prompts](prompts) 下的 runtime、coding_rules、testing_rules 和 output_rules 提供共享规则。
+- [prompts/api](prompts/api) 下的 filesystem、io、system 始终加载。根据任务关键词选择 yaml、pom、network 和 ai 模块。修复时也匹配源码和追加指导。脚本中的 ai.ask 不使用这套生成或修复提示词。
 
 ## 接入模型
 
@@ -56,6 +89,7 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
   "model": "gpt-4.1-mini",
   "stream": true,
   "max_tokens": 4096,
+  "max_repairs": 3,
   "timeout": 60,
   "endpoint": "",
   "key_env": "",
@@ -87,6 +121,17 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 
 从工作区根目录递归查找允许访问的 .yaml 和 .yml 文件，包含 common.yaml。批准后在工作区写入 mule-yaml-report.md。每行是一个配置键，每列是一个文件，Y 表示存在，短横线表示缺失。All 列只在全部文件都包含该键时为 Y。只比较键是否存在，配置值不会写入报告。点号分隔嵌套层级，键名本身的点号和反斜线会转义。数组、空映射和 null 作为叶子，空文件也参与比较。遇到无法解析或被阻断的文件会终止任务。
 
+## MuleSoft POM 审查
+
+把 [审查脚本](examples/mule-pom-audit.js) 和 [配套测试](examples/mule-pom-audit.test.json) 放在主程序旁的 scripts 目录，与新版 intrunner_worker 配合使用。
+
+```sh
+./intrunner --workdir ./temp_workdir test mule-pom-audit
+./intrunner --workdir ./temp_workdir run mule-pom-audit
+```
+
+脚本读取工作区根目录的 pom.xml，汇总项目坐标、全局属性和所有 profile，并在用户批准后写入 mule-pom-report.md。Missing 表示其他 profile 声明了该属性，本环境和项目属性中均未找到。No direct build reference 表示当前文件的项目级 build 元素文本中未发现该变量的直接引用。这些提示需要结合部署方式判断。报告保留 Maven 占位符，不运行 Maven、不下载父 POM、不计算激活后的有效配置。报告中可能含内部地址和标识符，分享前请检查。
+
 ## JS API 和边界
 
 所有调用均使用 `await`，见 [示例脚本](examples/count-lines.js)。拒绝请求会终止任务。
@@ -95,6 +140,7 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 | --- | --- |
 | `fs.list(".")`、`fs.readText(path)` | 返回名称数组、UTF-8 文本。拒绝隐藏路径、链接、设备、受保护文件和越界路径 |
 | `fs.entries(".")` | 按名称排序的直接子项数组，每项为 `{name,dir}`，dir 为布尔值 |
+| `fs.pomInfo(path)` | 本地解析单个 Maven XML，返回 artifactId、version、inherited、properties、profiles 和 buildRefs。profile 包含 id、properties 和展平的 settings。属性和配置为有序的 key/value 数组。禁用 DTD 与外部实体，屏蔽常见凭据字段 |
 | `fs.yamlKeys(path)` | 宿主读取、扫描并解析单个 YAML 文档，返回排序后的叶子键路径数组。拒绝重复键和合并键，敏感内容检查与 readText 相同 |
 | `fs.writeText(path,text)` | 展示目标和完整前后内容，批准后复核再原子发布。禁止删除 |
 | `io.print(text)`、`io.ask(prompt)` | 标记脚本输出，提问返回字符串 |
@@ -104,7 +150,7 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 
 每次外发独立授权，禁用代理、重定向与自动重试。脚本列目录、读文件、申请写入或接收输入后，本任务后续外发全部阻断，包括排队调用。敏感字符串及常见凭据模式会阻断请求，无法识别所有编码变形。
 
-全局参数须置于子命令前。默认 `--seconds 10 --memory-mib 64 --fuel 1000000`。两行样本在 Linux 上的 Realm 约用 2.3 万 Fuel。编译和 Realm 分别使用 jillclimb 预算，内存限额不等于进程 RSS。用户等待及独立超时的网络等待不计入执行时限。单文件与网络响应正文各限 1 MiB，SSE 含事件开销上限 8 MiB，累计输出 256 KiB，单条管道消息 8 MiB，最多 256 次宿主请求。
+全局参数须置于子命令前。默认 `--seconds 10 --memory-mib 64 --fuel 2000000`。两行样本在 Linux 上的 Realm 约用 2.3 万 Fuel。编译和 Realm 分别使用 jillclimb 预算，内存限额不等于进程 RSS。用户等待及独立超时的网络等待不计入执行时限。单文件与网络响应正文各限 1 MiB，SSE 含事件开销上限 8 MiB，累计输出 256 KiB，单条管道消息 8 MiB，最多 256 次宿主请求。
 
 执行器清空环境，每次任务创建新 Realm，通过专用标准流传输限长 JSON。解释器等待补额时结束任务。取消不会回滚已完成的写入，也无法撤回已发出的网络请求。进程分离仅用于故障恢复，尚无系统级隔离或完整安全审计。请使用无敏感数据、无其他进程并发修改的测试目录。文件保护依赖本地文件系统的目录句柄和重命名语义，不保证抵抗恶意并发换名、特殊挂载或所有平台别名。
 

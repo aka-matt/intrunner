@@ -39,6 +39,34 @@ class Server(http.server.BaseHTTPRequestHandler):
         if prompt=="fail":
             cases[0]["expected"]["count"]=999
         script = json.dumps(dict(name="count-lines", description="count", source=source, tests=cases))
+        broken="async function main(){return 0}"
+        if prompt in ("repair","limit","tamper","disabled","twice"):
+            script=json.dumps(dict(name="count-lines",description="count",source=broken,tests=cases))
+        if prompt=="diff":
+            script=json.dumps(dict(name="count-lines",description="count",source=source.replace("非空行数","错误"),tests=cases))
+        if prompt.startswith("{"):
+            feedback=json.loads(prompt)
+            assert feedback["tests"]==cases
+            if feedback["requirement"]=="diff":
+                diff=feedback["failures"][0]["difference"]
+                assert diff["line"]==2 and diff["file"]=="report.txt"
+                assert diff["expected"]=="非空行数：2\n" and diff["actual"]=="错误：2\n"
+            else:
+                assert feedback["source"] in (broken,broken+" // second")
+                assert feedback["failures"][0]["difference"]["unused_inputs"]==1
+            assert [f["case"] for f in feedback["failures"]]==[1,2,3]
+            assert feedback["max_attempts"]==3
+            if feedback["repair_attempt"]>1:
+                assert feedback["previous_attempts"][-1]["failed"]==3
+            if feedback["repair_attempt"]==3:
+                assert feedback["guidance"]=="fix it"
+            action=feedback["requirement"]
+            patch=dict(source=broken if action=="limit" else source)
+            if action=="twice" and feedback["source"]==broken:
+                patch["source"]=broken+" // second"
+            if action=="tamper":
+                patch["tests"]=[]
+            script=json.dumps(patch)
         if prompt == "invalid":
             script = "unexpected text " + script
         body = json.dumps({"choices": [{"message": {"content": script}}]}).encode()
@@ -141,7 +169,9 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     report = work / "report.txt"
     assert report.read_text() == "foo\n非空行数：2\n"
     assert len(requests) == 2 and len(requests[1]["messages"]) == 2
+    (work/"pom.xml").write_text("<project><artifactId>test</artifactId></project>")
     for code in [
+        'await fs.pomInfo("pom.xml"); await ai.ask("upload")',
         'await fs.entries("."); await ai.ask("upload")',
         'await fs.readText("notes.txt"); await ai.ask("upload")',
         'await Promise.all([fs.list("."), ai.ask("upload")])',
@@ -177,7 +207,18 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     assert len(requests)==8
     assert (home/"scripts/count-lines.test.json").is_file()
     before=report.read_bytes()
-    terminal(["generate","fail"],[("允许单次发送",yes),("[FAIL]","")],False)
+    send=("允许单次发送",yes)
+    auto=("修复选择","1\r")
+    terminal(["generate","fail"],[send,auto,("允许单次发送","\r")],False)
+    assert len(requests)==9
+    terminal(["generate","tamper"],[send,auto,send],False)
+    assert len(requests)==11
+    terminal(["generate","limit"],[send,auto,send,auto,send,("重复失败","2\r"),("修复指导","fix it\r"),send,("已达修复上限","3\r"),("草稿名称","retry\r")])
+    assert len(requests)==15
+    assert json.loads((private/"last-task.json").read_text())["repair_rounds"]==3
+    (private/"config.json").write_text(json.dumps(dict(conf,max_repairs=0)))
+    terminal(["generate","disabled"],[send,("修复选择","4\r")],False)
+    assert len(requests)==16
     assert report.read_bytes()==before
     for stream in [False, True]:
         conf.update(endpoint=url+"/responses", stream=stream)
@@ -185,6 +226,19 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         terminal(["generate","probe"], [("允许单次发送",yes),("运行上方源码","n\r")],False)
         assert requests[-1]["input"] == "probe"
     terminal(["generate","cut"],[("允许单次发送",yes)],False)
+    terminal(["generate","twice"],[send,auto,send,auto,send,run,("脚本提问","foo\r"),("确认写入",yes),
+             ("另存脚本",yes),("新名称","repaired\r")])
+    assert (home/"scripts/repaired.js").read_text()==source
+    assert json.loads((home/"scripts/repaired.test.json").read_text())==json.loads(Path("examples/count-lines.test.json").read_text())
+    assert json.loads((private/"last-task.json").read_text())["repair_rounds"]==2
+    terminal(["tui"],[("脚本库","g"),("任务需求","repair\r"),("POST",yes),auto,("POST",yes),
+                      ("运行上方源码","n\r"),("失败","q")])
+    terminal(["generate","repair"],[send,("修复选择","3\r"),("草稿名称","draft1\r")])
+    assert (private/"drafts/draft1/script.js").is_file()
+    terminal(["resume","draft1"],[auto,send,("运行上方源码","n\r")],False)
+    terminal(["tui"],[("脚本库","d"),("恢复草稿","draft1\r"),("修复选择","4\r"),("失败","q")])
+    terminal(["resume","retry"],[("重复失败","1\r")],False)
+    terminal(["generate","diff"],[send,auto,send,("运行上方源码","n\r")],False)
     server.shutdown()
     del env["OPENAI_API_KEY"]
     assert (home/"scripts/count-lines.js").read_text()==source

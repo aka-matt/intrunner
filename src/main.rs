@@ -3,6 +3,7 @@ mod app;
 mod checks;
 mod files;
 mod host;
+mod pom;
 mod runtime;
 mod ui;
 mod yaml;
@@ -21,7 +22,7 @@ struct Args {
     seconds: u64,
     #[arg(long,default_value_t=64,value_parser=clap::value_parser!(u64).range(1..=1024))]
     memory_mib: u64,
-    #[arg(long,default_value_t=1_000_000,value_parser=clap::value_parser!(u64).range(1..))]
+    #[arg(long,default_value_t=2_000_000,value_parser=clap::value_parser!(u64).range(1..))]
     fuel: u64,
     #[command(subcommand)]
     cmd: Command,
@@ -38,6 +39,10 @@ enum Command {
         script: String,
     },
     List,
+    Drafts,
+    Resume {
+        name: String,
+    },
     /// Import legacy scripts, configuration and statistics without overwriting files
     Migrate,
     Tui,
@@ -64,6 +69,11 @@ fn main() -> Result<()> {
         fuel: args.fuel,
     };
     match args.cmd {
+        Command::Drafts => {
+            for name in settings.drafts()? {
+                println!("{name}")
+            }
+        }
         Command::Migrate => println!("已导入 {} 个文件", settings.migrate()?),
         Command::List => {
             for name in settings.list()? {

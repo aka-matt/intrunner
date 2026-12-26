@@ -1,0 +1,1 @@
+Define async function main() returning JSON. Await each host call. Jillclimb has no imports, shell, Node, browser or environment APIs. Host errors terminate execution. Default Fuel 2,000,000. At most 256 calls, 1 MiB per file and 256 KiB output. Never request secrets or send local data.
