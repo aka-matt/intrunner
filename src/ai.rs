@@ -142,6 +142,10 @@ impl Config {
 pub struct Script {
     #[serde(default)]
     pub tests: Vec<crate::checks::Case>,
+    #[serde(default)]
+    pub parameters: String,
+    #[serde(default)]
+    pub returns: String,
     pub name: String,
     pub description: String,
     pub source: String,
@@ -152,11 +156,19 @@ impl Script {
             valid(&self.name)
                 && !self.description.trim().is_empty()
                 && self.description.len() <= 2048
+                && self.parameters.len() <= 2048
+                && self.returns.len() <= 2048
                 && self.source.len() <= FILE as usize
                 && self.source.contains("async function main("),
             "脚本格式无效"
         );
-        for s in [&self.name, &self.description, &self.source] {
+        for s in [
+            &self.name,
+            &self.description,
+            &self.parameters,
+            &self.returns,
+            &self.source,
+        ] {
             c.scan(s)?;
         }
         Ok(())
@@ -307,6 +319,11 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
 }
 const MODULES: &[(&str, &str, &[&str])] = &[
     (
+        "prompts/api/scripts.md",
+        include_str!("../prompts/api/scripts.md"),
+        &[],
+    ),
+    (
         "prompts/runtime.md",
         include_str!("../prompts/runtime.md"),
         &[],
@@ -363,6 +380,11 @@ const MODULES: &[(&str, &str, &[&str])] = &[
         "prompts/api/ai.md",
         include_str!("../prompts/api/ai.md"),
         &["ai.ask", "模型", "人工智能", "ai"],
+    ),
+    (
+        "prompts/api/mule.md",
+        include_str!("../prompts/api/mule.md"),
+        &["mule", "flow", "dataweave", "apikit", "流程", "连接器"],
     ),
     (
         "prompts/api/pom.md",
@@ -777,6 +799,8 @@ fn shared_modules_are_selected_and_reloaded() {
     for file in ["system_prompt.md", "repair_prompt.md"] {
         let pom = assemble(dir, &c, file, "检查 Pom.xml").unwrap();
         assert!(pom.contains("fs.pomInfo") && !pom.contains("fs.yamlKeys"));
+        let mule = assemble(dir, &c, file, "MuleSoft XML flows").unwrap();
+        assert!(mule.contains("fs.muleXml") && !mule.contains("fs.pomInfo"));
         let yaml = assemble(dir, &c, file, "read YAML").unwrap();
         assert!(
             yaml.contains("fs.yamlKeys")

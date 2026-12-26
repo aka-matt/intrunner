@@ -26,13 +26,41 @@ Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb
 3. 修改 `examples/notes.txt`，用 TUI 选中已保存脚本，按 Enter。检查新计数和覆盖预览，留空按 Enter 会拒绝写入。也可以执行 `./intrunner --workdir ./examples run count-lines`。
 4. TUI 中用 ↑↓ 选择、g 生成、r 打开本地脚本、PgUp/PgDn 翻页。Ctrl+C 或 Esc 取消，空闲时 q 退出。空闲时用 +/- 调整时限，f/F 减半或加倍 Fuel，m/M 调整内存。
 
-CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin 或 stderr 非交互时拒绝输入与授权，失败返回非零。脚本路径以工作区为基准，使用正斜杠。请勿在脚本提问时输入密钥。
+CLI 的 run 和 generate 将顶层返回值作为一个 JSON 值写到 stdout，io.print、源码、授权提示及错误写到 stderr。字符串按 JSON 字符串编码。TUI 将对象和数组缩进显示，字符串按文本显示。stdin 或 stderr 非交互时拒绝输入与授权，失败返回非零。脚本路径以工作区为基准，使用正斜杠。请勿在脚本提问时输入密钥。
+
+## 参数和组合调用
+
+升级时请同时替换 intrunner 和 intrunner_worker，参数传输协议已更新。新生成的脚本默认通过 `return` 返回结构化数据。需要 Markdown、CSV 等格式时可以返回字符串。只有明确要求写入文件时才使用 fs.writeText。count-lines 保留了演示写入授权的功能。
+
+CLI 的 `--args` 接受 JSON，省略时传入空对象。TUI 选中库脚本后按 a 输入 JSON，直接按 Enter 使用默认参数。请勿通过命令行传入密钥。下面的命令假定当前目录为可执行文件所在目录，Mule 工程在 temp_workdir。
+
+```sh
+./intrunner --workdir ./temp_workdir run mule-pom-audit --args '{"path":"pom.xml"}'
+./intrunner --workdir ./temp_workdir run mule-project-review
+```
+
+首次使用可把 examples 中四组 `mule-*` 的 .js、.meta.json 和 .test.json 文件一起复制到主程序旁的 scripts 目录。以下是 [组合脚本](examples/mule-project-review.js) 的简化示例。
+
+```js
+async function main(args = {}) {
+  const pom = await scripts.run("mule-pom-audit", {path: args.pom || "pom.xml"});
+  const yaml = await scripts.run("mule-yaml-audit", {dir: args.yaml || "."});
+  const xml = await scripts.run("mule-xml-summary", {dir: args.xml || "src/main/mule"});
+  return {pom, yaml, xml};
+}
+```
+
+- `await scripts.list()` 返回已保存的脚本名称数组，按名称排序。
+- `await scripts.info(name)` 返回 name、description、version、parameters、returns 和 changed。parameters 和 returns 是文字说明，旧脚本未提供时为空字符串。changed 表示缺少摘要或源码发生变化。新生成的脚本可以在生成结果 JSON 顶层提供 parameters 和 returns。
+- `await scripts.run(name, args)` 接受脚本库名称和可选 JSON 值。子脚本通过 main(args) 接收参数，返回值交给调用方。只接受库中的名称，禁止路径、扩展名和草稿。子脚本不会单独进入另存流程。
+
+每次调用都需要审阅子脚本的源码和参数并确认。每层使用独立进程和 Realm，父脚本等待子脚本结束。顶层计入 5 层上限，循环调用、拒绝或子脚本异常都会终止整次任务。所有层共享工作目录、执行时间、Fuel、解释器内存、宿主请求次数和输出额度。每次返回的数据都计入输出额度。宿主在请求与返回边界累计 Fuel，子进程只获剩余预算。写入和网络操作逐次授权。任意一层读取本地文件、列目录、列脚本、读取脚本信息、申请写入或接收用户输入后，全任务禁止外发。显式传入启动参数也会阻止外发。取消或超时会结束整条调用链，已完成的写入保留。
 
 ## 自动测试和回归
 
 生成时会在自定义系统提示词后追加 [测试格式要求](test_contract.md)。模型必须同时返回 JS 和 1–12 个测试用例。每例由独立的 jillclimb 执行器编译并运行，文件和用户输入由内存模拟，禁止真实网络和 AI 调用。用例共享测试阶段的执行时限和输出额度。测试结束后显示报告和源码，全部通过才能确认正式执行。正式执行仍会逐次申请权限。
 
-选择保存后，脚本库会同时写入 `名称.js`、`名称.meta.json` 和 `名称.test.json`。运行有配套测试的脚本会自动回归；旧脚本没有测试文件时仍可直接审阅运行。仅测试时在 TUI 选中脚本按 t，或执行以下命令。
+选择保存后，脚本库会同时写入 `名称.js`、`名称.meta.json` 和 `名称.test.json`。运行有配套测试的脚本会自动回归；旧脚本没有测试文件时仍可直接审阅运行。组合脚本的测试只验证调用顺序、参数和组合逻辑，子脚本的用例请通过 test 单独执行。仅测试时在 TUI 选中脚本按 t，或执行以下命令。
 
 ```sh
 ./intrunner --workdir ./examples test ./count-lines.js
@@ -40,6 +68,8 @@ CLI 把脚本输出和结果写入 stdout，提示和错误写入 stderr。stdin
 ```
 
 [示例用例](examples/count-lines.test.json) 是一个 JSON 数组。每例通过 files 提供模拟文件、inputs 顺序回答 io.ask，expected 必须与返回值一致，writes 匹配所有写过的文件及最终内容，output 匹配 io.print 字符串序列。测试仅覆盖这些模拟场景，无法证明模型理解了需求。请审阅用例和源码。需要真实外部服务的路径会测试失败。
+
+用例的可选 args 字段传给 main。可选 calls 数组按顺序模拟 scripts 接口，测试期间不会加载实际脚本库。每项的 op、args 必须与实际调用完全一致，result 是模拟返回值。例如 `{"op":"scripts.run","args":["child",{"n":1}],"result":2}`。漏调、多调、顺序错误或参数不符均会失败。参见 [组合测试](examples/mule-project-review.test.json)。
 
 ## AI 迭代修复
 
@@ -76,7 +106,7 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 - [system_prompt.md](system_prompt.md) 定义生成任务和 JSON 要求，程序另附 [测试契约](test_contract.md)。
 - [repair_prompt.md](repair_prompt.md) 要求定位差异、最小修改并保留通过的行为。
 - [prompts](prompts) 下的 runtime、coding_rules、testing_rules 和 output_rules 提供共享规则。
-- [prompts/api](prompts/api) 下的 filesystem、io、system 始终加载。根据任务关键词选择 yaml、pom、network 和 ai 模块。修复时也匹配源码和追加指导。脚本中的 ai.ask 不使用这套生成或修复提示词。
+- [prompts/api](prompts/api) 下的 filesystem、io、system 和 scripts 始终加载。根据任务关键词选择 yaml、pom、mule、network 和 ai 模块。修复时也匹配源码和追加指导。脚本中的 ai.ask 不使用这套生成或修复提示词。
 
 ## 接入模型
 
@@ -108,7 +138,7 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 ./intrunner --workdir ./examples generate "统计 notes.txt 非空行数，询问标题，写入 report.txt"
 ```
 
-初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文包含 `name`、`description`、`source` 三个字符串和 `tests` 数组的 JSON 对象，源码定义 `async function main()`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。每次运行均需重新审阅并授权。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `data/last-task.json`。
+初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文包含 `name`、`description`、`source` 三个字符串和 `tests` 数组的 JSON 对象，源码定义 `async function main(args = {})`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。每次运行均需重新审阅并授权。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `data/last-task.json`。
 
 ## MuleSoft 配置对比
 
@@ -119,7 +149,7 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 ./intrunner --workdir ./temp_workdir run mule-yaml-audit
 ```
 
-从工作区根目录递归查找允许访问的 .yaml 和 .yml 文件，包含 common.yaml。批准后在工作区写入 mule-yaml-report.md。每行是一个配置键，每列是一个文件，Y 表示存在，短横线表示缺失。All 列只在全部文件都包含该键时为 Y。只比较键是否存在，配置值不会写入报告。点号分隔嵌套层级，键名本身的点号和反斜线会转义。数组、空映射和 null 作为叶子，空文件也参与比较。遇到无法解析或被阻断的文件会终止任务。
+从工作区根目录递归查找允许访问的 .yaml 和 .yml 文件，包含 common.yaml。可传入 dir 指定子目录。JSON 的 paths 是文件列表，matrix 每行含 key、对应 paths 的布尔数组 present 以及是否全部存在的 all。files、keys、common 分别是文件、配置键和共有键的数量。只比较键是否存在，配置值不会写入报告。点号分隔嵌套层级，键名本身的点号和反斜线会转义。数组、空映射和 null 作为叶子，空文件也参与比较。遇到无法解析或被阻断的文件会终止任务。
 
 ## MuleSoft POM 审查
 
@@ -130,7 +160,44 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 ./intrunner --workdir ./temp_workdir run mule-pom-audit
 ```
 
-脚本读取工作区根目录的 pom.xml，汇总项目坐标、全局属性和所有 profile，并在用户批准后写入 mule-pom-report.md。Missing 表示其他 profile 声明了该属性，本环境和项目属性中均未找到。No direct build reference 表示当前文件的项目级 build 元素文本中未发现该变量的直接引用。这些提示需要结合部署方式判断。报告保留 Maven 占位符，不运行 Maven、不下载父 POM、不计算激活后的有效配置。报告中可能含内部地址和标识符，分享前请检查。
+脚本读取工作区根目录的 pom.xml，汇总项目坐标、全局属性和所有 profile，返回 artifactId、version、属性和环境数量及 rows 数组。每行含 scope、key、value、reviews。可通过 path 指定其他 POM 文件。Missing 表示其他 profile 声明了该属性，本环境和项目属性中均未找到。No direct build reference 表示当前文件的项目级 build 元素文本中未发现该变量的直接引用。这些提示需要结合部署方式判断。报告保留 Maven 占位符，不运行 Maven、不下载父 POM、不计算激活后的有效配置。报告中可能含内部地址和标识符，分享前请检查。
+
+## MuleSoft 流程 XML
+
+使用 `await fs.muleXml(path)` 读取工作区中的一个 Mule 配置文件。它返回根元素对象，适合按顺序遍历组件和提取调用关系。先更新可执行文件和 intrunner_worker。将 [示例脚本](examples/mule-xml-summary.js) 与 [模拟测试](examples/mule-xml-summary.test.json) 一起放入程序旁的 scripts 目录，即可运行下面的命令。
+
+```sh
+./intrunner --workdir ./temp_workdir test mule-xml-summary
+./intrunner --workdir ./temp_workdir run mule-xml-summary
+```
+
+示例返回 `src/main/mule` 目录直接包含的 XML 文件摘要数组，可通过 dir 指定目录。要查单个文件中的流程和嵌套引用，可以写成下面这样。
+
+```js
+async function main() {
+  const doc = await fs.muleXml("src/main/mule/api-routes.xml");
+  return {
+    flows: doc.flows.map(node => node.attributes.name),
+    refs: doc.elements
+      .filter(node => node.namespace === doc.namespace && node.localName === "flow-ref")
+      .map(node => ({ target: node.attributes.name, line: node.line }))
+  };
+}
+```
+
+每个节点都有以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `tag`、`localName`、`namespace` | 保留原始前缀的标签、局部名称和命名空间 URI，例如 `http:listener`、`listener` 和对应的 URI。无命名空间时 URI 为空串 |
+| `attributes` | 字符串属性对象，使用 `node.attributes["doc:name"]` 或 `node.attributes["config-ref"]` 读取。省略 xmlns 声明 |
+| `line` | 元素开始标签所在行，从 1 开始 |
+| `text` | 拼接直接文本和 CDATA，纯空白返回空串。保留表达式和 DataWeave 源码，不执行 |
+| `children` | 按原顺序排列的直接子元素数组，保留同名元素和嵌套层次 |
+
+根节点还提供四个只在 JS 中可见的索引数组。`flows` 和 `subFlows` 收集顶层核心流程和子流程，`globals` 收集其余顶层元素，`elements` 收集文档顺序的全部后代，不含根。它们引用原树节点，序列化根对象时不会重复输出。要导出索引，请直接选择相应字段。
+
+解析器支持 Mule 核心命名空间的 mule 根元素和无命名空间的简化样例。它忽略注释和处理指令，不展开导入、不加载外部实体或 DTD。输入文件和解析后的 JSON 各限 1 MiB，根以下深度上限 40，XML 节点上限 32768。常见凭据属性、密钥引用和敏感字段值会替换为 `[redacted]`。解析后仍命中敏感规则会终止任务。此接口适合静态分析，不保证可无损还原 XML。读取后禁止该任务访问网络或 AI。
 
 ## JS API 和边界
 
@@ -140,6 +207,7 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 | --- | --- |
 | `fs.list(".")`、`fs.readText(path)` | 返回名称数组、UTF-8 文本。拒绝隐藏路径、链接、设备、受保护文件和越界路径 |
 | `fs.entries(".")` | 按名称排序的直接子项数组，每项为 `{name,dir}`，dir 为布尔值 |
+| `fs.muleXml(path)` | 返回 Mule XML 根节点及 flows、subFlows、globals、elements 索引，见[流程 XML 示例](#mulesoft-流程-xml) |
 | `fs.pomInfo(path)` | 本地解析单个 Maven XML，返回 artifactId、version、inherited、properties、profiles 和 buildRefs。profile 包含 id、properties 和展平的 settings。属性和配置为有序的 key/value 数组。禁用 DTD 与外部实体，屏蔽常见凭据字段 |
 | `fs.yamlKeys(path)` | 宿主读取、扫描并解析单个 YAML 文档，返回排序后的叶子键路径数组。拒绝重复键和合并键，敏感内容检查与 readText 相同 |
 | `fs.writeText(path,text)` | 展示目标和完整前后内容，批准后复核再原子发布。禁止删除 |

@@ -80,6 +80,10 @@ fn digest(s: &str) -> String {
 }
 #[derive(Serialize, Deserialize)]
 struct Meta {
+    #[serde(default)]
+    parameters: String,
+    #[serde(default)]
+    returns: String,
     version: u32,
     sha256: String,
     description: String,
@@ -136,6 +140,8 @@ impl Settings {
                 version: 1,
                 sha256,
                 description: s.description,
+                parameters: s.parameters,
+                returns: s.returns,
             },
         )?;
         record.persist_noclobber(&meta)?;
@@ -196,16 +202,21 @@ impl Settings {
         }
         Ok(count)
     }
-    fn load(&self, name: &str) -> Result<(Script, bool)> {
+    pub(crate) fn load(&self, name: &str) -> Result<(Script, bool)> {
         ensure!(valid(name), "无效脚本名");
         let source = String::from_utf8(read_record(self.library.join(format!("{name}.js")))?)?;
         let path = self.library.join(format!("{name}.meta.json"));
-        let (description, changed) = if path.try_exists()? {
+        let (description, parameters, returns, changed) = if path.try_exists()? {
             let meta: Meta = serde_json::from_slice(&read_record(path)?)?;
             ensure!(meta.version == 1, "脚本版本不符");
-            (meta.description, digest(&source) != meta.sha256)
+            (
+                meta.description,
+                meta.parameters,
+                meta.returns,
+                digest(&source) != meta.sha256,
+            )
         } else {
-            ("手动添加的脚本".into(), true)
+            ("手动添加的脚本".into(), String::new(), String::new(), true)
         };
         let tests = self.library.join(format!("{name}.test.json"));
         let tests = if tests.try_exists()? {
@@ -217,6 +228,8 @@ impl Settings {
             Script {
                 tests,
                 name: name.into(),
+                parameters,
+                returns,
                 source,
                 description,
             },
@@ -271,7 +284,7 @@ impl Settings {
         let dir = self.draft_dir()?;
         let dst = dir.join(name);
         ensure!(!dst.try_exists()?, "同名草稿已存在");
-        let data=serde_json::json!({"requirement":requirement,"script":{"name":script.name,"description":script.description,"tests":script.tests,"source":""},"history":history}).to_string();
+        let data=serde_json::json!({"requirement":requirement,"script":{"name":script.name,"description":script.description,"tests":script.tests,"parameters":script.parameters,"returns":script.returns,"source":""},"history":history}).to_string();
         ensure!(data.len() <= FILE as usize, "草稿过大");
         self.config.scan(&data)?;
         let tmp = tempfile::tempdir_in(&dir)?;
@@ -292,6 +305,7 @@ impl Settings {
     }
 }
 
+pub const SAVE: &str = "另存脚本？";
 pub const REVIEW: &str = "运行上方源码？";
 pub enum Event {
     Info(String),
@@ -316,6 +330,8 @@ pub struct Task {
     pub output: usize,
     pub fuel: u64,
     pub memory: u64,
+    pub calls: usize,
+    pub stack: Vec<String>,
     tx: Sender<Event>,
     cancel: Arc<AtomicBool>,
     start: Instant,
@@ -343,9 +359,14 @@ impl Task {
             .tx
             .send(Event::Info(self.settings.config.clean(s.as_ref())));
     }
-    pub fn output(&mut self, s: String) -> Result<()> {
+    pub fn charge_output(&mut self, s: &str) -> Result<()> {
+        self.settings.config.scan(s)?;
         self.output += s.len();
         ensure!(self.output <= 256 * 1024, "累计输出超额");
+        Ok(())
+    }
+    pub fn output(&mut self, s: String) -> Result<()> {
+        self.charge_output(&s)?;
         self.tx
             .send(Event::Output(self.settings.config.clean(&s)))
             .map_err(|_| anyhow::anyhow!("界面关闭"))
@@ -403,7 +424,7 @@ impl Task {
         let record = serde_json::json!({
             "status":status,"elapsed_ms":self.elapsed().as_millis(),"fuel":self.fuel,
             "memory_bytes":self.memory,"output_bytes":self.output,"writes":self.written.len(),
-            "approvals":self.decisions,"repair_rounds":self.repairs
+            "approvals":self.decisions,"repair_rounds":self.repairs,"host_calls":self.calls
         });
         let mut f = tempfile::NamedTempFile::new_in(&self.settings.dir)?;
         serde_json::to_writer(&mut f, &record)?;
@@ -411,6 +432,20 @@ impl Task {
         Ok(())
     }
     fn execute(&mut self, cmd: Command) -> Result<()> {
+        let mut input = serde_json::json!({});
+        let mut root = String::new();
+        if let Command::Run { script, args } = &cmd {
+            if valid(script) {
+                root = script.clone();
+            }
+            if let Some(raw) = args {
+                self.settings.config.scan(raw)?;
+                input = serde_json::from_str(raw).context("参数必须是有效 JSON")?;
+                self.settings.config.scan(&input.to_string())?;
+                self.private = true;
+                self.info(format!("运行参数 {input}"));
+            }
+        }
         let only = matches!(cmd, Command::Test { .. });
         let mut requirement = None;
         let mut history = Vec::<Attempt>::new();
@@ -432,10 +467,10 @@ impl Task {
                 requirement = Some(task);
                 (script, false)
             }
-            Command::Run { script } | Command::Test { script } if valid(&script) => {
+            Command::Run { script, .. } | Command::Test { script } if valid(&script) => {
                 self.settings.load(&script)?
             }
-            Command::Run { script } | Command::Test { script } => {
+            Command::Run { script, .. } | Command::Test { script } => {
                 ensure!(script.ends_with(".js"), "本地脚本需为 .js");
                 let source = self.fs.read(&script)?;
                 let tests_path = format!("{}.test.json", script.strip_suffix(".js").unwrap());
@@ -448,6 +483,8 @@ impl Task {
                     Script {
                         tests,
                         name: "local".into(),
+                        parameters: String::new(),
+                        returns: String::new(),
                         description: "本地脚本".into(),
                         source,
                     },
@@ -556,9 +593,16 @@ impl Task {
         self.approve(REVIEW)?;
         self.start = Instant::now();
         self.paused = Duration::ZERO;
-        runtime::run(self, &script.source)?;
+        self.stack.push(if root.is_empty() {
+            "<主脚本>".into()
+        } else {
+            root
+        });
+        let value = runtime::run(self, &script.source, &input)?;
         self.check()?;
-        if self.prompt("另存脚本？", true)? == "y" {
+        self.output(value.to_string())?;
+        self.check()?;
+        if self.prompt(SAVE, true)? == "y" {
             let name = self.prompt(&format!("新名称（建议 {}）", script.name), false)?;
             self.settings.config.scan(&name)?;
             script.name = name;
@@ -586,6 +630,8 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
                 private: false,
                 written: vec![],
                 fuel: 0,
+                calls: 0,
+                stack: vec![],
                 memory: 0,
                 output: 0,
                 tx: tx.clone(),
@@ -634,6 +680,8 @@ mod tests {
         let script = || Script {
             tests: vec![],
             name: "demo".into(),
+            parameters: String::new(),
+            returns: String::new(),
             description: "text".into(),
             source: "async function main(){return 0}".into(),
         };
@@ -686,6 +734,7 @@ mod tests {
                 settings.clone(),
                 Command::Run {
                     script: script.into(),
+                    args: None,
                 },
             );
             let mut replies = replies.into_iter();

@@ -1,0 +1,57 @@
+[
+  {
+    "name": "Combine JSON results with custom YAML folder",
+    "args": {
+      "yaml": "configs"
+    },
+    "calls": [
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-pom-audit",
+          {
+            "path": "pom.xml"
+          }
+        ],
+        "result": {
+          "artifactId": "demo"
+        }
+      },
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-yaml-audit",
+          {
+            "dir": "configs"
+          }
+        ],
+        "result": {
+          "common": 1
+        }
+      },
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-xml-summary",
+          {
+            "dir": "src/main/mule"
+          }
+        ],
+        "result": []
+      }
+    ],
+    "expected": {
+      "pom": {
+        "artifactId": "demo"
+      },
+      "yaml": {
+        "common": 1
+      },
+      "xml": []
+    },
+    "files": {},
+    "inputs": [],
+    "output": [],
+    "writes": {}
+  }
+]

@@ -2,22 +2,91 @@
   {
     "expected": {
       "profiles": 0,
-      "properties": 0
+      "properties": 0,
+      "rows": [
+        {
+          "scope": "Project",
+          "key": "artifactId",
+          "value": "a",
+          "reviews": []
+        },
+        {
+          "scope": "Project",
+          "key": "version",
+          "value": "1",
+          "reviews": [
+            "Inherited"
+          ]
+        }
+      ],
+      "artifactId": "a",
+      "version": "1"
     },
     "files": {
-      "pom.xml": "<project><artifactId>a</artifactId><parent><version>1</version></parent></project>"
+      "alternative.xml": "<project><artifactId>a</artifactId><parent><version>1</version></parent></project>"
     },
     "inputs": [],
     "name": "parent version is inherited",
     "output": [],
-    "writes": {
-      "mule-pom-report.md": "| Scope | Key | Value | Review |\n|---|---|---|---|\n| Project | artifactId | a | OK |\n| Project | version | 1 | Inherited |\n"
+    "writes": {},
+    "args": {
+      "path": "alternative.xml"
     }
   },
   {
     "expected": {
       "profiles": 2,
-      "properties": 1
+      "properties": 1,
+      "rows": [
+        {
+          "scope": "Project",
+          "key": "artifactId",
+          "value": "b",
+          "reviews": []
+        },
+        {
+          "scope": "Project",
+          "key": "version",
+          "value": "2",
+          "reviews": []
+        },
+        {
+          "scope": "Properties",
+          "key": "x",
+          "value": "1",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "id",
+          "value": "dev",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "y",
+          "value": "2",
+          "reviews": [
+            "No direct build reference"
+          ]
+        },
+        {
+          "scope": "qa",
+          "key": "id",
+          "value": "qa",
+          "reviews": []
+        },
+        {
+          "scope": "qa",
+          "key": "y",
+          "value": "-",
+          "reviews": [
+            "Missing"
+          ]
+        }
+      ],
+      "artifactId": "b",
+      "version": "2"
     },
     "files": {
       "pom.xml": "<project><artifactId>b</artifactId><version>2</version><properties><x>1</x></properties><profiles><profile><id>dev</id><properties><y>2</y></properties></profile><profile><id>qa</id></profile></profiles></project>"
@@ -25,9 +94,7 @@
     "inputs": [],
     "name": "profile property union",
     "output": [],
-    "writes": {
-      "mule-pom-report.md": "| Scope | Key | Value | Review |\n|---|---|---|---|\n| Project | artifactId | b | OK |\n| Project | version | 2 | OK |\n| Properties | x | 1 | OK |\n| dev | id | dev | OK |\n| dev | y | 2 | No direct build reference |\n| qa | id | qa | OK |\n| qa | y | - | Missing |\n"
-    }
+    "writes": {}
   },
   {
     "name": "Resource checks, activation, redaction and build references",
@@ -36,13 +103,87 @@
     },
     "expected": {
       "properties": 1,
-      "profiles": 1
+      "profiles": 1,
+      "rows": [
+        {
+          "scope": "Project",
+          "key": "artifactId",
+          "value": "app",
+          "reviews": []
+        },
+        {
+          "scope": "Project",
+          "key": "version",
+          "value": "1",
+          "reviews": []
+        },
+        {
+          "scope": "Properties",
+          "key": "client.secret",
+          "value": "[redacted]",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "id",
+          "value": "dev",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "deploymentEnv",
+          "value": "DEV",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "cpuReserved",
+          "value": "120m",
+          "reviews": [
+            "cpuReserved above cpuLimit"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "cpuLimit",
+          "value": "70m",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "memoryReserved",
+          "value": "2Gi",
+          "reviews": [
+            "memoryReserved above memoryLimit"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "memoryLimit",
+          "value": "1024Mi",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "replicas",
+          "value": "0",
+          "reviews": [
+            "replicas must be a positive integer"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "activation/activeByDefault",
+          "value": "true",
+          "reviews": []
+        }
+      ],
+      "artifactId": "app",
+      "version": "1"
     },
     "inputs": [],
     "output": [],
-    "writes": {
-      "mule-pom-report.md": "| Scope | Key | Value | Review |\n|---|---|---|---|\n| Project | artifactId | app | OK |\n| Project | version | 1 | OK |\n| Properties | client.secret | [redacted] | OK |\n| dev | id | dev | OK |\n| dev | deploymentEnv | DEV | OK |\n| dev | cpuReserved | 120m | cpuReserved above cpuLimit |\n| dev | cpuLimit | 70m | OK |\n| dev | memoryReserved | 2Gi | memoryReserved above memoryLimit |\n| dev | memoryLimit | 1024Mi | OK |\n| dev | replicas | 0 | replicas must be a positive integer |\n| dev | activation/activeByDefault | true | OK |\n"
-    }
+    "writes": {}
   },
   {
     "name": "Duplicate IDs, overrides, literal mismatch and fallback",
@@ -53,10 +194,76 @@
     "output": [],
     "expected": {
       "properties": 1,
-      "profiles": 2
+      "profiles": 2,
+      "rows": [
+        {
+          "scope": "Project",
+          "key": "artifactId",
+          "value": "app",
+          "reviews": []
+        },
+        {
+          "scope": "Project",
+          "key": "version",
+          "value": "1",
+          "reviews": []
+        },
+        {
+          "scope": "Properties",
+          "key": "x",
+          "value": "A|B",
+          "reviews": []
+        },
+        {
+          "scope": "dev",
+          "key": "id",
+          "value": "dev",
+          "reviews": [
+            "Duplicate profile id"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "x",
+          "value": "C",
+          "reviews": [
+            "Override"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "deploymentEnv",
+          "value": "QA",
+          "reviews": [
+            "Deployment environment differs from profile id"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "id",
+          "value": "dev",
+          "reviews": [
+            "Duplicate profile id"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "x",
+          "value": "A|B",
+          "reviews": [
+            "Inherited"
+          ]
+        },
+        {
+          "scope": "dev",
+          "key": "deploymentEnv",
+          "value": "dev",
+          "reviews": []
+        }
+      ],
+      "artifactId": "app",
+      "version": "1"
     },
-    "writes": {
-      "mule-pom-report.md": "| Scope | Key | Value | Review |\n|---|---|---|---|\n| Project | artifactId | app | OK |\n| Project | version | 1 | OK |\n| Properties | x | A&#124;B | OK |\n| dev | id | dev | Duplicate profile id |\n| dev | x | C | Override |\n| dev | deploymentEnv | QA | Deployment environment differs from profile id |\n| dev | id | dev | Duplicate profile id |\n| dev | x | A&#124;B | Inherited |\n| dev | deploymentEnv | dev | OK |\n"
-    }
+    "writes": {}
   }
 ]

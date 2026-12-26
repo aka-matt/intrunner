@@ -1,0 +1,29 @@
+[
+  {
+    "name": "Prefixed core, nested refs, CDATA and extension with same local name",
+    "files": {
+      "src/main/mule/a.xml": "<m:mule xmlns:m='http://www.mulesoft.org/schema/mule/core' xmlns:x='urn:connector'><m:flow name='main'><m:choice><m:when><m:flow-ref name='helper'/></m:when></m:choice></m:flow><m:sub-flow name='helper'><x:body><![CDATA[#[a < b]]]></x:body></m:sub-flow><x:flow name='external'/></m:mule>",
+      "src/main/mule/notes.txt": "ignore"
+    },
+    "inputs": [],
+    "expected": [
+      {"file":"a.xml","flows":["main"],"subFlows":["helper"],"globals":1,"flowRefs":["helper"],"elements":7,"textNodes":1}
+    ],
+    "writes": {},
+    "output": []
+  },
+  {
+    "name": "Global configuration and empty document",
+    "files": {
+      "src/main/mule/globals.xml": "<mule><configuration-properties file='demo.yaml'/><error-handler name='errors'/></mule>",
+      "src/main/mule/empty.XML": "<mule/>"
+    },
+    "inputs": [],
+    "expected": [
+      {"file":"empty.XML","flows":[],"subFlows":[],"globals":0,"flowRefs":[],"elements":0,"textNodes":0},
+      {"file":"globals.xml","flows":[],"subFlows":[],"globals":2,"flowRefs":[],"elements":2,"textNodes":0}
+    ],
+    "writes": {},
+    "output": []
+  }
+]

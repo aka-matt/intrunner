@@ -1,22 +1,14 @@
-async function main() {
-  const pom = await fs.pomInfo("pom.xml");
+async function main(args = {}) {
+  const pom = await fs.pomInfo(args.path || "pom.xml");
   const properties = pom.properties || [];
   const profiles = pom.profiles || [];
   const buildRefs = new Set(pom.buildRefs || []);
   const rows = [];
 
-  const escape = value => {
-    const text = String(value ?? "");
-    if (!text.includes("&") && !text.includes("<") && !text.includes(">") &&
-        !text.includes("|") && !text.includes("\n") && !text.includes("\r")) return text;
-    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/\|/g, "&#124;").replace(/\r\n|\r|\n/g, "<br>");
-  };
-
   const add = (scope, key, value, reviews = []) => {
     if (key === "") reviews.push("Empty key");
     if (value === "") reviews.push("Empty value");
-    rows.push(`| ${escape(scope)} | ${escape(key)} | ${escape(value)} | ${escape([...new Set(reviews)].join("; ") || "OK")} |`);
+    rows.push({ scope, key, value, reviews: [...new Set(reviews)] });
   };
 
   const duplicateReviews = (items, keyOf, item) => {
@@ -100,7 +92,11 @@ async function main() {
     }
   }
 
-  const md = "| Scope | Key | Value | Review |\n|---|---|---|---|\n" + rows.join("\n") + "\n";
-  await fs.writeText("mule-pom-report.md", md);
-  return { properties: properties.length, profiles: profiles.length };
+  return {
+    artifactId: pom.artifactId,
+    version: pom.version,
+    properties: properties.length,
+    profiles: profiles.length,
+    rows
+  };
 }

@@ -8,6 +8,10 @@ type Files = BTreeMap<String, String>;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Case {
+    #[serde(default = "empty_args", skip_serializing_if = "is_empty_args")]
+    args: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calls: Vec<MockCall>,
     name: String,
     #[serde(default)]
     files: Files,
@@ -19,8 +23,22 @@ pub struct Case {
     #[serde(default)]
     output: Vec<String>,
 }
+fn is_empty_args(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.is_empty())
+}
+fn empty_args() -> Value {
+    json!({})
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MockCall {
+    op: String,
+    args: Vec<Value>,
+    result: Value,
+}
 #[derive(Default)]
 pub struct Mock {
+    calls: VecDeque<MockCall>,
     files: Files,
     inputs: VecDeque<String>,
     writes: Files,
@@ -36,6 +54,11 @@ impl Mock {
     pub fn handle(&mut self, op: &str, args: &[Value]) -> Result<Value> {
         let arg = |i: usize| args.get(i).and_then(Value::as_str).context("测试参数错误");
         match op {
+            "scripts.run" | "scripts.info" | "scripts.list" => {
+                let call = self.calls.pop_front().context("缺少模拟脚本调用")?;
+                ensure!(call.op == op && call.args == args, "模拟脚本调用或参数不符");
+                Ok(call.result)
+            }
             "read" | "yamlKeys" | "pomInfo" => {
                 let p = path(arg(0)?)?;
                 let text = self
@@ -222,9 +245,16 @@ pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<Vec<Failure>
         task.mock = Some(Mock {
             files: case.files.clone(),
             inputs: case.inputs.clone().into(),
+            calls: case.calls.clone().into(),
             ..Default::default()
         });
-        let result = crate::runtime::run(task, source);
+        let result = crate::runtime::run(task, source, &case.args).and_then(|value| {
+            task.charge_output(&value.to_string())?;
+            let mock = task.mock.as_mut().unwrap();
+            ensure!(mock.calls.is_empty(), "模拟脚本调用未用完");
+            mock.finish(value);
+            Ok(())
+        });
         let mock = task.mock.take().unwrap();
         task.check()?;
         let reason = match result {

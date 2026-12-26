@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "description": "组合 POM、YAML 和 XML 分析结果",
+  "parameters": "{pom?: string, yaml?: string, xml?: string}",
+  "returns": "{pom,yaml,xml}",
+  "sha256": "61103449c25da68968a1a7e7c760bf5260997ae99d5b5e4cfb1387fcf5b04286"
+}

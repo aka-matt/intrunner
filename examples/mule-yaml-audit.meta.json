@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "description": "比较各 YAML 文件中的配置键",
+  "parameters": "{dir?: string} 默认 .",
+  "returns": "{files, keys, common, paths, matrix:[{key,present,all}]}",
+  "sha256": "704492a832d2e61d4d09bb5a6e9531caa612e6c6e99e0a1519cacc389110ad40"
+}

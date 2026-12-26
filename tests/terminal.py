@@ -170,7 +170,19 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     assert report.read_text() == "foo\n非空行数：2\n"
     assert len(requests) == 2 and len(requests[1]["messages"]) == 2
     (work/"pom.xml").write_text("<project><artifactId>test</artifactId></project>")
+    (work/"mule.xml").write_text('<mule><flow name="main"><flow-ref name="sub"/></flow><sub-flow name="sub"/></mule>')
+    (work/"mule.js").write_text("""async function main(){
+        const doc=await fs.muleXml("mule.xml");
+        return [doc.flows[0].attributes.name,doc.subFlows[0].attributes.name,
+                doc.elements[1]===doc.flows[0].children[0],doc.globals.length];
+    }""")
+    terminal(["run","mule.js"], [run, ('["main","sub",true,0]',""),("另存脚本","n\r")])
+    (work/"private.xml").write_text('<mule><logger message="forbidd&#101;n"/></mule>')
     for code in [
+        'await fs.muleXml("private.xml")',
+        'await fs.muleXml("../mule.xml")',
+        'await fs.muleXml("mule.xml"); await ai.ask("upload")',
+        'await Promise.all([fs.muleXml("mule.xml"),ai.ask("upload")])',
         'await fs.pomInfo("pom.xml"); await ai.ask("upload")',
         'await fs.entries("."); await ai.ask("upload")',
         'await fs.readText("notes.txt"); await ai.ask("upload")',
@@ -181,6 +193,45 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         (work / "blocked.js").write_text("async function main(){"+code+";return 1}")
         terminal(["run", "blocked.js"], [run], False)
     assert len(requests) == 2
+    library=home/"scripts"
+    def saved(name, body):
+        (library/(name+".js")).write_text("async function main(args){"+body+"}")
+    saved("zchild",'return {sum:args.a+args.b,isolated:typeof globalThis.parentOnly==="undefined"}')
+    saved("zparent",'''globalThis.parentOnly=1;
+        const names=await scripts.list();
+        const meta=await scripts.info("count-lines");
+        if(!names.includes("zchild") || meta.name!=="count-lines" || meta.version!==1 || meta.changed) throw 1;
+        return await scripts.run("zchild",args)''')
+    terminal(["run","zparent","--args",'{"a":4,"b":5}'],[run,run,('{"isolated":true,"sum":9}',""),("另存脚本","n\r")])
+    terminal(["run","zparent"],[run,("运行上方源码","n\r")],False)
+    saved("zparent",'return await scripts.run("../zchild")')
+    terminal(["run","zparent"],[run],False)
+    saved("zparent",'return await scripts.run("zchild")')
+    saved("zchild",'return await scripts.run("zparent")')
+    terminal(["run","zparent"],[run,run,("禁止循环调用","")],False)
+    for i in range(6):
+        saved("z"+str(i),'return await scripts.run("z'+str(i+1)+'")')
+    terminal(["run","z0"],[run]*5+[("调用深度","")],False)
+    saved("zchild",'await fs.writeText("child.txt","new"); return 1')
+    terminal(["run","zparent"],[run,run,("确认写入","n\r")],False)
+    assert not (work/"child.txt").exists()
+    saved("zchild",'return await fs.readText("notes.txt")')
+    saved("zparent",'await scripts.run("zchild"); return await ai.ask("upload")')
+    terminal(["run","zparent"],[run,run,("禁止外发","")],False)
+    saved("zchild",'return await ai.ask("upload")')
+    saved("zparent",'await fs.readText("notes.txt");return await scripts.run("zchild")')
+    terminal(["run","zparent"],[run,run],False)
+    assert len(requests)==2
+    saved("zchild",'await io.ask("cancel"); await fs.writeText("child.txt","new"); return 1')
+    terminal(["run","zparent"],[run,run,("脚本提问","\x03")],False)
+    assert not (work/"child.txt").exists()
+    assert json.loads((private/"last-task.json").read_text())["status"]=="cancelled"
+    saved("zchild",'for(let i=0;i<130;i++) await system.usage(); return 1')
+    saved("zparent",'for(let i=0;i<130;i++) await system.usage(); return await scripts.run("zchild")')
+    terminal(["--fuel","20000000","run","zparent"],[run,run,("共享请求次数超额","")],False)
+    saved("zchild",'return "x".repeat(140000)')
+    saved("zparent",'return await scripts.run("zchild")')
+    terminal(["--fuel","20000000","run","zparent"],[run,run,("累计输出超额","")],False)
     (work / "loop.js").write_text("async function main(){while(true){}}")
     terminal(["--seconds","1","--fuel","1000000000","run","loop.js"], [run], False)
     assert not (home / ".intrunner").exists()
@@ -239,6 +290,12 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     terminal(["tui"],[("脚本库","d"),("恢复草稿","draft1\r"),("修复选择","4\r"),("失败","q")])
     terminal(["resume","retry"],[("重复失败","1\r")],False)
     terminal(["generate","diff"],[send,auto,send,("运行上方源码","n\r")],False)
+    saved("aa-child",'return {value:args.value+1}')
+    saved("aa-call",'return await scripts.run("aa-child",args)')
+    terminal(["tui"],[("脚本库","a"),("JSON",'{"value":12344}\r'),run,run,
+                      ("12345",""),("另存脚本","n\r"),("完成","q")])
+    for child in ["aa-child","aa-call"]:
+        (library/(child+".js")).unlink()
     server.shutdown()
     del env["OPENAI_API_KEY"]
     assert (home/"scripts/count-lines.js").read_text()==source

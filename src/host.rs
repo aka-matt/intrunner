@@ -12,7 +12,8 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
     ensure!(
         args.len()
             == match op {
-                "usage" => 0,
+                "usage" | "scripts.list" => 0,
+                "scripts.run" if args.len() == 2 => 2,
                 "write" => 2,
                 _ => 1,
             },
@@ -22,6 +23,20 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
         if let Some(s) = v.as_str() {
             task.settings.config.scan(s)?;
         }
+    }
+    if matches!(op, "scripts.info" | "scripts.run") {
+        ensure!(crate::app::valid(string(0)?), "只能调用脚本库中的名称");
+        task.settings.config.scan(&serde_json::to_string(args)?)?;
+    }
+    if op == "muleXml" {
+        // Project before scanning so credential fields never reach JS, even as placeholders.
+        let config = &task.settings.config;
+        if let Some(mock) = task.mock.as_mut() {
+            let text = mock.handle("read", args)?;
+            return crate::mule::parse(text.as_str().context("模拟 XML 文件无效")?, config);
+        }
+        task.private = true;
+        return crate::mule::parse(&task.fs.read(string(0)?)?, config);
     }
     if op != "usage"
         && let Some(mock) = task.mock.as_mut()
@@ -33,6 +48,52 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
         return mock.handle(op, args);
     }
     match op {
+        "scripts.list" => {
+            task.private = true;
+            let names = json!(task.settings.list()?);
+            ensure!(names.to_string().len() <= FILE as usize, "脚本目录过大");
+            return Ok(names);
+        }
+        "scripts.info" | "scripts.run" => {
+            let name = string(0)?;
+            ensure!(
+                task.settings.list()?.iter().any(|n| n == name),
+                "脚本不在库中"
+            );
+            let (child, changed) = task.settings.load(name)?;
+            child.validate(&task.settings.config)?;
+            if op == "scripts.info" {
+                task.private = true;
+                return Ok(
+                    json!({"name":name,"version":1,"description":child.description,
+                    "parameters":child.parameters,"returns":child.returns,"changed":changed}),
+                );
+            }
+            ensure!(task.stack.len() < 5, "脚本调用深度上限为 5 层");
+            ensure!(!task.stack.iter().any(|n| n == name), "禁止循环调用 {name}");
+            let empty = json!({});
+            let input = args.get(1).unwrap_or(&empty);
+            let warning = if changed {
+                "（源码摘要变化或无记录）"
+            } else {
+                ""
+            };
+            let review = format!(
+                "子脚本 {name}{warning} · {}\n参数 {input}\n{}\n── 子脚本源码结束 ──",
+                child.description, child.source
+            );
+            task.settings.config.scan(&review)?;
+            task.info(review);
+            task.approve(crate::app::REVIEW)?;
+            task.stack.push(name.to_owned());
+            let memory = task.memory;
+            let result = crate::runtime::invoke(task, &child.source, input);
+            task.memory = memory;
+            task.stack.pop();
+            let value = result.map_err(|e| anyhow::anyhow!("子脚本 {name} 执行失败，{e}"))?;
+            task.charge_output(&value.to_string())?;
+            return Ok(value);
+        }
         "entries" => {
             task.private = true;
             let mut entries = vec![];
@@ -95,7 +156,15 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
             task.settings.config.scan(&value)?;
             return Ok(json!(value));
         }
-        "print" => task.output(format!("[脚本] {:?}", string(0)?))?,
+        "print" => {
+            let line = format!(
+                "[脚本 {}] {:?}",
+                task.stack.last().map(String::as_str).unwrap_or(""),
+                string(0)?
+            );
+            task.charge_output(&line)?;
+            task.info(line);
+        }
         "usage" => {
             return Ok(
                 json!({"elapsedMs":task.elapsed().as_millis(),"seconds":task.settings.seconds,"fuel":task.fuel,"fuelLimit":task.settings.fuel,"memory":task.memory,"memoryLimit":task.settings.memory,"outputBytes":task.output}),

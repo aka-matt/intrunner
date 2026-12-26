@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "description": "审查 Maven 项目及环境配置",
+  "parameters": "{path?: string} 默认 pom.xml",
+  "returns": "{artifactId, version, properties, profiles, rows:[{scope,key,value,reviews}]}",
+  "sha256": "337efc4dd7983342275359867adf047694208c1ea5870cee4db22cd4e2d7f393"
+}

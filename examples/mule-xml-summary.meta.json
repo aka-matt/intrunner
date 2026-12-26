@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "description": "汇总 Mule 流程和引用",
+  "parameters": "{dir?: string} 默认 src/main/mule",
+  "returns": "[{file,flows,subFlows,globals,flowRefs,elements,textNodes}]",
+  "sha256": "b72e986b7dcf7e0df9824e9c72b73c97e251b0943817157224a33d3d87e145b6"
+}

@@ -6,7 +6,7 @@ import sys
 
 
 def execute(source, replies=(), code=0, fuel=100000):
-    messages = [[123, fuel, 64 << 20, source]]
+    messages = [[123, fuel, 64 << 20, source], {}]
     for i, value in enumerate(replies, 1):
         messages.append([123, i, value])
     wire = "".join(json.dumps(m, separators=(",", ":")) + "\n" for m in messages)

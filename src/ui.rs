@@ -126,6 +126,7 @@ enum Mode {
     Generate,
     Local,
     Resume,
+    Arguments(String),
     Answer(Sender<String>),
 }
 struct Dialog {
@@ -136,6 +137,9 @@ struct Dialog {
     confirm: bool,
 }
 impl Dialog {
+    fn docked(&self) -> bool {
+        self.confirm && matches!(self.label.as_str(), app::REVIEW | app::SAVE)
+    }
     fn new(mode: Mode, label: String, confirm: bool) -> Self {
         Self {
             mode,
@@ -191,7 +195,17 @@ pub fn tui(mut settings: Settings) -> Result<()> {
         if let Some(j) = &job {
             elapsed = start.elapsed().as_secs();
             match j.rx.try_recv() {
-                Ok(Event::Info(s) | Event::Output(s)) => {
+                Ok(Event::Output(s)) => {
+                    let result = match serde_json::from_str::<serde_json::Value>(&s) {
+                        Ok(serde_json::Value::String(text)) => settings.config.clean(&text),
+                        Ok(v) => serde_json::to_string_pretty(&v)?,
+                        Err(_) => s,
+                    };
+                    log.push_str("\n── 结果 ──\n");
+                    log.push_str(&result);
+                    offset = usize::MAX;
+                }
+                Ok(Event::Info(s)) => {
                     log.push('\n');
                     log.push_str(&s);
                     offset = usize::MAX;
@@ -220,7 +234,7 @@ pub fn tui(mut settings: Settings) -> Result<()> {
         terminal.draw(|f| {
             let [body, bar] =
                 Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(f.area());
-            let review = dialog.as_ref().is_some_and(|d| d.label == app::REVIEW);
+            let review = dialog.as_ref().is_some_and(Dialog::docked);
             let content = Rect {
                 height: body.height.saturating_sub(if review { 4 } else { 0 }),
                 ..body
@@ -255,10 +269,10 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 settings.memory >> 20,
                 settings.fuel
             );
-            let keys = "g 生成  d 草稿  r 本地  t 测试  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
+            let keys = "g 生成  d 草稿  r 本地  t 测试  a 参数运行  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
             f.render_widget(Paragraph::new(format!("{budget}\n{keys}")).cyan(), bar);
             if let Some(d) = dialog.as_mut() {
-                let area = if d.label == app::REVIEW {
+                let area = if d.docked() {
                     Rect::new(
                         body.x,
                         body.bottom().saturating_sub(4),
@@ -307,8 +321,8 @@ pub fn tui(mut settings: Settings) -> Result<()> {
         let index = selection.selected().unwrap_or(0);
         if let Some(d) = dialog.as_mut() {
             match k.code {
-                K::PageUp if d.label == app::REVIEW => offset = offset.saturating_sub(5),
-                K::PageDown if d.label == app::REVIEW => offset = offset.saturating_add(5),
+                K::PageUp if d.docked() => offset = offset.saturating_sub(5),
+                K::PageDown if d.docked() => offset = offset.saturating_add(5),
                 K::PageUp => d.offset = d.offset.saturating_sub(5),
                 K::PageDown => d.offset = d.offset.saturating_add(5),
                 K::Enter => {
@@ -318,8 +332,19 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                             let _ = reply.send(d.buf);
                         }
                         Mode::Generate => command = Some(Command::Generate { task: d.buf }),
+                        Mode::Arguments(script) => {
+                            command = Some(Command::Run {
+                                script,
+                                args: Some(d.buf),
+                            })
+                        }
                         Mode::Resume => command = Some(Command::Resume { name: d.buf }),
-                        Mode::Local => command = Some(Command::Run { script: d.buf }),
+                        Mode::Local => {
+                            command = Some(Command::Run {
+                                args: None,
+                                script: d.buf,
+                            })
+                        }
                     }
                 }
                 code => edit(&mut d.buf, code),
@@ -356,6 +381,15 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 K::Char('-') => settings.seconds = settings.seconds.saturating_sub(5).max(1),
                 K::Up => selection.select(Some(index.saturating_sub(1))),
                 K::Down => selection.select(Some((index + 1).min(names.len().saturating_sub(1)))),
+                K::Char('a') => {
+                    if let Some(name) = names.get(index) {
+                        dialog = Some(Dialog::new(
+                            Mode::Arguments(name.clone()),
+                            format!("{name} · JSON 参数（勿输入密钥）"),
+                            false,
+                        ))
+                    }
+                }
                 K::Char('t') => {
                     if let Some(s) = names.get(index) {
                         command = Some(Command::Test { script: s.clone() })
@@ -363,7 +397,10 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 }
                 K::Enter => {
                     if let Some(s) = names.get(index) {
-                        command = Some(Command::Run { script: s.clone() })
+                        command = Some(Command::Run {
+                            args: None,
+                            script: s.clone(),
+                        })
                     }
                 }
                 _ => (),

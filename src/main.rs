@@ -3,6 +3,7 @@ mod app;
 mod checks;
 mod files;
 mod host;
+mod mule;
 mod pom;
 mod runtime;
 mod ui;
@@ -34,6 +35,9 @@ enum Command {
     },
     Run {
         script: String,
+        /// JSON value passed to main(args)
+        #[arg(long)]
+        args: Option<String>,
     },
     Test {
         script: String,

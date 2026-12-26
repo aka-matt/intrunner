@@ -1,3 +1,3 @@
-In the same JSON object include a mandatory "tests" array of 1-12 deterministic cases. Include normal and boundary examples. Each case has exactly these fields:
-{"name":"case label","files":{"input.txt":"sample"},"inputs":["answer"],"expected":2,"writes":{"output.txt":"2"},"output":["printed text"]}
-Use synthetic UTF-8 files with relative paths, sequential io.ask answers, exact JSON return value in expected, exact final contents of every written file in writes, and exact io.print strings in output. Use {} or [] when unused. No network or AI in tests. Never include executable test code.
+Include a mandatory "tests" array of 1-12 deterministic cases covering normal and boundary inputs. Example:
+{"name":"case label","args":{},"files":{"input.txt":"sample"},"inputs":[],"expected":{"count":1},"writes":{},"output":[],"calls":[]}
+Use synthetic UTF-8 relative files, JSON args for main (default {}), sequential io.ask inputs, exact JSON result in expected, exact final contents of all written files in writes and exact io.print strings in output. Keep writes empty unless file creation is explicitly requested. calls contains ordered mock responses to scripts.* only. No real library, network or AI access in tests. Never include executable test code.

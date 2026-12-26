@@ -42,6 +42,7 @@ fn run<T, E>(f: impl Future<Output = std::result::Result<T, E>>) -> Result<T> {
 
 fn execute() -> Result<()> {
     let init = line()?;
+    let args = line()?;
     let mut parts = init
         .trim_end()
         .strip_prefix('[')
@@ -87,7 +88,7 @@ fn execute() -> Result<()> {
             &[ValueHandle::Number(action), v],
         ))
     };
-    call(0., ValueHandle::Undefined)?;
+    call(0., run(realm.parse_json(args.as_bytes()))?)?;
     for id in 1..=257 {
         while run(realm.run_next_job())? {}
         let msg = string(call(2., ValueHandle::Undefined)?)?;

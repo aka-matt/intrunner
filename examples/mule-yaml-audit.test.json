@@ -10,11 +10,39 @@
     "expected": {
       "common": 1,
       "files": 2,
-      "keys": 3
+      "keys": 3,
+      "paths": [
+        "flows/a.yaml",
+        "nested/B.YML"
+      ],
+      "matrix": [
+        {
+          "key": "shared",
+          "present": [
+            true,
+            true
+          ],
+          "all": true
+        },
+        {
+          "key": "x",
+          "present": [
+            true,
+            false
+          ],
+          "all": false
+        },
+        {
+          "key": "y",
+          "present": [
+            false,
+            true
+          ],
+          "all": false
+        }
+      ]
     },
-    "writes": {
-      "mule-yaml-report.md": "| Key | flows/a.yaml | nested/B.YML | All |\n| --- | --- | --- | --- |\n| shared | Y | Y | Y |\n| x | Y | - | - |\n| y | - | Y | - |"
-    },
+    "writes": {},
     "output": []
   },
   {
@@ -24,11 +52,11 @@
     "expected": {
       "common": 0,
       "files": 0,
-      "keys": 0
+      "keys": 0,
+      "paths": [],
+      "matrix": []
     },
-    "writes": {
-      "mule-yaml-report.md": "| Key | All |\n| --- | --- |"
-    },
+    "writes": {},
     "output": []
   },
   {
@@ -40,11 +68,35 @@
     "expected": {
       "common": 3,
       "files": 1,
-      "keys": 3
+      "keys": 3,
+      "paths": [
+        "values.yaml"
+      ],
+      "matrix": [
+        {
+          "key": "empty",
+          "present": [
+            true
+          ],
+          "all": true
+        },
+        {
+          "key": "items",
+          "present": [
+            true
+          ],
+          "all": true
+        },
+        {
+          "key": "nil",
+          "present": [
+            true
+          ],
+          "all": true
+        }
+      ]
     },
-    "writes": {
-      "mule-yaml-report.md": "| Key | values.yaml | All |\n| --- | --- | --- |\n| empty | Y | Y |\n| items | Y | Y |\n| nil | Y | Y |"
-    },
+    "writes": {},
     "output": []
   },
   {
@@ -59,10 +111,42 @@
     "expected": {
       "files": 3,
       "keys": 3,
-      "common": 0
+      "common": 0,
+      "paths": [
+        "common.yaml",
+        "dev.yml",
+        "empty.yaml"
+      ],
+      "matrix": [
+        {
+          "key": "k|v",
+          "present": [
+            true,
+            false,
+            false
+          ],
+          "all": false
+        },
+        {
+          "key": "server.host",
+          "present": [
+            true,
+            false,
+            false
+          ],
+          "all": false
+        },
+        {
+          "key": "server.port",
+          "present": [
+            true,
+            true,
+            false
+          ],
+          "all": false
+        }
+      ]
     },
-    "writes": {
-      "mule-yaml-report.md": "| Key | common.yaml | dev.yml | empty.yaml | All |\n| --- | --- | --- | --- | --- |\n| k\\|v | Y | - | - | - |\n| server.host | Y | - | - | - |\n| server.port | Y | Y | - | - |"
-    }
+    "writes": {}
   }
 ]

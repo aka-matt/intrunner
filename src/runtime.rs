@@ -17,7 +17,21 @@ impl Drop for Worker {
     }
 }
 type Frame = (u64, u64, u64, u64, (String, Vec<Value>));
-pub fn run(task: &mut Task, source: &str) -> Result<()> {
+pub fn run(task: &mut Task, source: &str, args: &Value) -> Result<Value> {
+    task.calls = 0;
+    task.memory = 0;
+    task.fuel = 0;
+    invoke(task, source, args)
+}
+
+// Parent workers are paused while the shared task executes a child.
+pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value> {
+    task.check()?;
+    let fuel_limit = task.settings.fuel - task.fuel;
+    let ancestor_memory = task.memory;
+    let memory_limit = task.settings.memory - ancestor_memory;
+    ensure!(fuel_limit > 0 && memory_limit > 0, "解释器预算耗尽");
+    let mut last_fuel = 0;
     let exe = std::env::current_exe()?
         .with_file_name(format!("intrunner_worker{}", std::env::consts::EXE_SUFFIX));
     #[cfg(test)]
@@ -95,8 +109,9 @@ pub fn run(task: &mut Task, source: &str) -> Result<()> {
     writeln!(
         input,
         "{}",
-        serde_json::to_string(&(task_id, task.settings.fuel, task.settings.memory, source))?
+        serde_json::to_string(&(task_id, fuel_limit, memory_limit, source))?
     )?;
+    writeln!(input, "{input_args}")?;
     for expected in 1..=257 {
         let line = loop {
             task.check()?;
@@ -116,24 +131,26 @@ pub fn run(task: &mut Task, source: &str) -> Result<()> {
         ensure!(
             id == task_id
                 && seq == expected
-                && fuel <= task.settings.fuel
-                && memory <= task.settings.memory,
+                && fuel >= last_fuel
+                && fuel <= fuel_limit
+                && memory <= memory_limit,
             "任务或预算无效"
         );
-        task.fuel = fuel;
-        task.memory = memory;
+        let delta = fuel - last_fuel;
+        ensure!(
+            delta <= task.settings.fuel - task.fuel,
+            "共享 Fuel 预算耗尽"
+        );
+        task.fuel += delta;
+        last_fuel = fuel;
+        task.memory = ancestor_memory + memory;
         task.check()?;
         if op == "done" {
             ensure!(args.len() == 1, "返回值错误");
-            if let Some(mock) = task.mock.as_mut() {
-                task.output += args[0].to_string().len();
-                ensure!(task.output <= 256 * 1024, "测试输出超额");
-                mock.finish(args.into_iter().next().unwrap());
-                return Ok(());
-            }
-            return task.output(format!("[结果] {}", args[0]));
+            return Ok(args.into_iter().next().unwrap());
         }
-        ensure!(expected <= 256, "请求次数超额");
+        task.calls += 1;
+        ensure!(task.calls <= 256, "共享请求次数超额");
         let value = host::handle(task, &op, &args)?;
         let reply = serde_json::to_string(&(id, seq, value))?;
         ensure!(reply.len() < MAX, "消息超额");
