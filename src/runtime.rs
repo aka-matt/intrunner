@@ -21,15 +21,16 @@ pub fn run(task: &mut Task, source: &str, args: &Value) -> Result<Value> {
     task.calls = 0;
     task.memory = 0;
     task.fuel = 0;
+    task.invocations = 0;
     invoke(task, source, args)
 }
 
 // Parent workers are paused while the shared task executes a child.
 pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value> {
     task.check()?;
-    let fuel_limit = task.settings.fuel - task.fuel;
+    let fuel_limit = task.settings.config.limits.fuel;
     let ancestor_memory = task.memory;
-    let memory_limit = task.settings.memory - ancestor_memory;
+    let memory_limit = task.settings.config.limits.memory_bytes() - ancestor_memory;
     ensure!(fuel_limit > 0 && memory_limit > 0, "解释器预算耗尽");
     let mut last_fuel = 0;
     let exe = std::env::current_exe()?
@@ -87,6 +88,7 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
         cmd.spawn()
             .context("执行器启动失败，请先构建 intrunner_worker")?,
     );
+    task.invocations += 1;
     let mut input = worker.0.stdin.take().unwrap();
     let mut output = BufReader::new(worker.0.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
@@ -112,7 +114,7 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
         serde_json::to_string(&(task_id, fuel_limit, memory_limit, source))?
     )?;
     writeln!(input, "{input_args}")?;
-    for expected in 1..=257 {
+    for expected in 1..=task.settings.config.limits.max_host_calls as u64 + 1 {
         let line = loop {
             task.check()?;
             match rx.recv_timeout(Duration::from_millis(30)) {
@@ -137,11 +139,8 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
             "任务或预算无效"
         );
         let delta = fuel - last_fuel;
-        ensure!(
-            delta <= task.settings.fuel - task.fuel,
-            "共享 Fuel 预算耗尽"
-        );
-        task.fuel += delta;
+        // Each Realm enforces its own limit. Only the cumulative statistics cross calls.
+        task.fuel = task.fuel.saturating_add(delta);
         last_fuel = fuel;
         task.memory = ancestor_memory + memory;
         task.check()?;
@@ -150,8 +149,11 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
             return Ok(args.into_iter().next().unwrap());
         }
         task.calls += 1;
-        ensure!(task.calls <= 256, "共享请求次数超额");
-        let value = host::handle(task, &op, &args)?;
+        ensure!(
+            task.calls <= task.settings.config.limits.max_host_calls,
+            "共享请求次数超额"
+        );
+        let value = host::handle(task, &op, &args, fuel)?;
         let reply = serde_json::to_string(&(id, seq, value))?;
         ensure!(reply.len() < MAX, "消息超额");
         writeln!(input, "{reply}")?;

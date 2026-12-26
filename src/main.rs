@@ -3,6 +3,7 @@ mod app;
 mod checks;
 mod files;
 mod host;
+mod limits;
 mod mule;
 mod pom;
 mod runtime;
@@ -19,12 +20,13 @@ use std::path::PathBuf;
 struct Args {
     #[arg(long, default_value = ".")]
     workdir: PathBuf,
-    #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u64).range(1..=600))]
-    seconds: u64,
-    #[arg(long,default_value_t=64,value_parser=clap::value_parser!(u64).range(1..=1024))]
-    memory_mib: u64,
-    #[arg(long,default_value_t=2_000_000,value_parser=clap::value_parser!(u64).range(1..))]
-    fuel: u64,
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1..=600))]
+    seconds: Option<u64>,
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1..=1024))]
+    memory_mib: Option<u64>,
+    /// Fuel allowance per script invocation, including each scripts.run call
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
+    fuel: Option<u64>,
     #[command(subcommand)]
     cmd: Command,
 }
@@ -62,15 +64,16 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let dir = app::private_dir()?;
     ai::init_prompt(&dir)?;
-    let config = ai::Config::load(&dir)?;
+    let mut config = ai::Config::load(&dir)?;
+    let limits = &mut config.limits;
+    limits.seconds = args.seconds.unwrap_or(limits.seconds);
+    limits.memory_mib = args.memory_mib.unwrap_or(limits.memory_mib);
+    limits.fuel = args.fuel.unwrap_or(limits.fuel);
     let settings = app::Settings {
         library: app::library_dir()?,
         dir,
         config,
         root: args.workdir,
-        seconds: args.seconds,
-        memory: args.memory_mib << 20,
-        fuel: args.fuel,
     };
     match args.cmd {
         Command::Drafts => {

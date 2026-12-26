@@ -89,7 +89,7 @@ fn execute() -> Result<()> {
         ))
     };
     call(0., run(realm.parse_json(args.as_bytes()))?)?;
-    for id in 1..=257 {
+    for id in 1..=u64::MAX {
         while run(realm.run_next_job())? {}
         let msg = string(call(2., ValueHandle::Undefined)?)?;
         if msg.len() > MAX - 128 || msg.contains(['\r', '\n']) {

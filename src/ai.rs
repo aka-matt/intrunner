@@ -26,6 +26,7 @@ enum Provider {
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub limits: crate::limits::Limits,
     provider: Provider,
     stream: bool,
     max_tokens: u32,
@@ -45,6 +46,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            limits: Default::default(),
             provider: Provider::Openai,
             stream: false,
             max_tokens: 4096,
@@ -71,6 +73,7 @@ impl Config {
         } else {
             Self::default()
         };
+        c.limits.validate()?;
         ensure!(c.max_repairs <= 3, "max_repairs 必须为 0–3");
         let (url, env) = match c.provider {
             Provider::Openai => (
@@ -657,6 +660,12 @@ fn stream_text(
     ensure!(!text.is_empty(), "空响应");
     Ok(text)
 }
+fn with_limits(task: &Task, prompt: String) -> Result<String> {
+    let limits = serde_json::to_string(&task.settings.config.limits)?;
+    Ok(format!(
+        "{prompt}\nEffective runtime limits (override defaults, fuel per invocation): {limits}"
+    ))
+}
 pub fn generate(task: &mut Task, text: &str) -> Result<Script> {
     let prompt = assemble(
         &task.settings.dir,
@@ -665,6 +674,7 @@ pub fn generate(task: &mut Task, text: &str) -> Result<Script> {
         text,
     )
     .context("请检查 data/system_prompt.md 的内容、编码与权限")?;
+    let prompt = with_limits(task, prompt)?;
     let prompt = format!("{prompt}\n{}", include_str!("../test_contract.md"));
     serde_json::from_str(&chat(task, text, Some(prompt))?).context("模型必须仅返回脚本 JSON")
 }
@@ -690,6 +700,7 @@ pub fn repair(
         &format!("{requirement} {} {guidance}", script.source),
     )
     .context("请检查 data/repair_prompt.md")?;
+    let prompt = with_limits(task, prompt)?;
     let input = json!({"requirement":requirement,"source":script.source,"tests":script.tests,"failures":failures,"previous_attempts":history,"guidance":guidance,"repair_attempt":attempt,"max_attempts":task.settings.config.max_repairs});
     let response = chat(task, &input.to_string(), Some(prompt))?;
     let patch: Patch = serde_json::from_str(&response)

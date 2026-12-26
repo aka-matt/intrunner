@@ -264,10 +264,10 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 right,
             );
             let budget = format!(
-                "{status} · {elapsed}s · 限时 {}s · {} MiB · fuel {}",
-                settings.seconds,
-                settings.memory >> 20,
-                settings.fuel
+                "{status} · {elapsed}s · 限时 {}s · {} MiB · 每脚本 Fuel {}",
+                settings.config.limits.seconds,
+                settings.config.limits.memory_mib,
+                settings.config.limits.fuel
             );
             let keys = "g 生成  d 草稿  r 本地  t 测试  a 参数运行  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
             f.render_widget(Paragraph::new(format!("{budget}\n{keys}")).cyan(), bar);
@@ -373,12 +373,27 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 K::Char('r') => {
                     dialog = Some(Dialog::new(Mode::Local, "本地脚本路径".into(), false))
                 }
-                K::Char('f') => settings.fuel = (settings.fuel / 2).max(1),
-                K::Char('F') => settings.fuel = settings.fuel.saturating_mul(2),
-                K::Char('m') => settings.memory = (settings.memory / 2).max(1 << 20),
-                K::Char('M') => settings.memory = (settings.memory * 2).min(1024 << 20),
-                K::Char('+') => settings.seconds = (settings.seconds + 5).min(600),
-                K::Char('-') => settings.seconds = settings.seconds.saturating_sub(5).max(1),
+                K::Char('f') => {
+                    settings.config.limits.fuel = (settings.config.limits.fuel / 2).max(1)
+                }
+                K::Char('F') => {
+                    settings.config.limits.fuel = settings.config.limits.fuel.saturating_mul(2)
+                }
+                K::Char('m') => {
+                    settings.config.limits.memory_mib =
+                        (settings.config.limits.memory_mib / 2).max(1)
+                }
+                K::Char('M') => {
+                    settings.config.limits.memory_mib =
+                        (settings.config.limits.memory_mib * 2).min(1024)
+                }
+                K::Char('+') => {
+                    settings.config.limits.seconds = (settings.config.limits.seconds + 5).min(600)
+                }
+                K::Char('-') => {
+                    settings.config.limits.seconds =
+                        settings.config.limits.seconds.saturating_sub(5).max(1)
+                }
                 K::Up => selection.select(Some(index.saturating_sub(1))),
                 K::Down => selection.select(Some((index + 1).min(names.len().saturating_sub(1)))),
                 K::Char('a') => {

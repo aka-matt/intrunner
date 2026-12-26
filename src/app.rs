@@ -54,9 +54,6 @@ pub struct Settings {
     pub library: PathBuf,
     pub root: PathBuf,
     pub config: Config,
-    pub seconds: u64,
-    pub memory: u64,
-    pub fuel: u64,
 }
 pub fn valid(name: &str) -> bool {
     (1..=64).contains(&name.len())
@@ -331,6 +328,7 @@ pub struct Task {
     pub fuel: u64,
     pub memory: u64,
     pub calls: usize,
+    pub invocations: u64,
     pub stack: Vec<String>,
     tx: Sender<Event>,
     cancel: Arc<AtomicBool>,
@@ -343,13 +341,20 @@ impl Task {
     pub fn progress_sender(&self) -> Sender<Event> {
         self.tx.clone()
     }
+    pub fn total_fuel_limit(&self) -> u64 {
+        self.settings
+            .config
+            .limits
+            .fuel
+            .saturating_mul(self.invocations)
+    }
     pub fn elapsed(&self) -> Duration {
         self.start.elapsed().saturating_sub(self.paused)
     }
     pub fn check(&self) -> Result<()> {
         ensure!(!self.cancel.load(Ordering::SeqCst), "任务已取消");
         ensure!(
-            self.elapsed() < Duration::from_secs(self.settings.seconds),
+            self.elapsed() < Duration::from_secs(self.settings.config.limits.seconds),
             "执行超时"
         );
         Ok(())
@@ -362,7 +367,10 @@ impl Task {
     pub fn charge_output(&mut self, s: &str) -> Result<()> {
         self.settings.config.scan(s)?;
         self.output += s.len();
-        ensure!(self.output <= 256 * 1024, "累计输出超额");
+        ensure!(
+            self.output <= self.settings.config.limits.output_bytes(),
+            "累计输出超额"
+        );
         Ok(())
     }
     pub fn output(&mut self, s: String) -> Result<()> {
@@ -416,13 +424,17 @@ impl Task {
             Ok(_) => "complete",
             Err(_) if self.cancel.load(Ordering::SeqCst) => "cancelled",
             Err(_) if self.decisions.last() == Some(&false) => "denied",
-            Err(_) if self.elapsed() >= Duration::from_secs(self.settings.seconds) => "timeout",
+            Err(_)
+                if self.elapsed() >= Duration::from_secs(self.settings.config.limits.seconds) =>
+            {
+                "timeout"
+            }
             Err(e) if e.is::<std::io::Error>() => "io",
             Err(e) if e.is::<serde_json::Error>() => "json",
             Err(_) => "execution_or_policy",
         };
         let record = serde_json::json!({
-            "status":status,"elapsed_ms":self.elapsed().as_millis(),"fuel":self.fuel,
+            "limits":self.settings.config.limits,"status":status,"elapsed_ms":self.elapsed().as_millis(),"fuel":self.fuel,"fuel_per_script":self.settings.config.limits.fuel,"invocations":self.invocations,"total_fuel_limit":self.total_fuel_limit(),
             "memory_bytes":self.memory,"output_bytes":self.output,"writes":self.written.len(),
             "approvals":self.decisions,"repair_rounds":self.repairs,"host_calls":self.calls
         });
@@ -622,7 +634,8 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
     };
     std::thread::spawn(move || {
         let result = (|| {
-            let fs = Workspace::open(&settings.root, &[&settings.library, &settings.dir])?;
+            let fs = Workspace::open(&settings.root, &[&settings.library, &settings.dir])?
+                .with_file_limit(settings.config.limits.file_bytes());
             let mut task = Task {
                 mock: None,
                 settings: settings.clone(),
@@ -631,6 +644,7 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
                 written: vec![],
                 fuel: 0,
                 calls: 0,
+                invocations: 0,
                 stack: vec![],
                 memory: 0,
                 output: 0,
@@ -646,9 +660,11 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
                 task.info("无法记录任务统计");
             }
             task.info(format!(
-                "耗时 {} ms · fuel {} · 内存 {} B · 已写入 {:?}",
+                "耗时 {} ms · 累计 Fuel {}/{}（{} 次执行） · 内存 {} B · 已写入 {:?}",
                 task.elapsed().as_millis(),
                 task.fuel,
+                task.total_fuel_limit(),
+                task.invocations,
                 task.memory,
                 task.written
             ));
@@ -672,9 +688,7 @@ mod tests {
             library: tmp.path().into(),
             dir: tmp.path().into(),
             root: tmp.path().into(),
-            seconds: 10,
-            memory: 64 << 20,
-            fuel: 2_000_000,
+
             config: Config::default(),
         };
         let script = || Script {
@@ -709,9 +723,7 @@ mod tests {
             library: init_dir(root.join("scripts")).unwrap(),
             dir: root.join("data"),
             root: root.clone(),
-            seconds: 10,
-            memory: 64 << 20,
-            fuel: 2_000_000,
+
             config: Config::default(),
         };
         fs::create_dir(&settings.dir).unwrap();

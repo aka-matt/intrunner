@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "description": "将 MuleSoft 工程分析结果格式化为 Markdown",
+  "parameters": "{pom,yaml,xml} 由 mule-project-review 默认返回",
+  "returns": "Markdown 字符串",
+  "sha256": "c43aae18a5f2a93bfb978feab0440c5210a33da0d760fc4a387b4e5e84d71c25"
+}

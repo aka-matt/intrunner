@@ -2,8 +2,9 @@ use crate::{ai, app::Task, files::FILE};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
+pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Value> {
     task.check()?;
+    let limits = task.settings.config.limits;
     let string = |i: usize| {
         args.get(i)
             .and_then(Value::as_str)
@@ -43,7 +44,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
     {
         if op == "print" {
             task.output += string(0)?.len();
-            ensure!(task.output <= 256 * 1024, "测试输出超额");
+            ensure!(task.output <= limits.output_bytes(), "测试输出超额");
         }
         return mock.handle(op, args);
     }
@@ -69,7 +70,11 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
                     "parameters":child.parameters,"returns":child.returns,"changed":changed}),
                 );
             }
-            ensure!(task.stack.len() < 5, "脚本调用深度上限为 5 层");
+            ensure!(
+                task.stack.len() < limits.max_script_depth,
+                "脚本调用深度上限为 {} 层",
+                limits.max_script_depth
+            );
             ensure!(!task.stack.iter().any(|n| n == name), "禁止循环调用 {name}");
             let empty = json!({});
             let input = args.get(1).unwrap_or(&empty);
@@ -133,7 +138,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
             // Even a create/overwrite result may disclose workspace state.
             task.private = true;
             let (path, text) = (string(0)?, string(1)?);
-            ensure!(text.len() <= FILE as usize, "文件过大");
+            ensure!(text.len() <= limits.file_bytes(), "文件过大");
             let old = task.fs.snapshot(path)?;
             let before = if let Some((s, ..)) = &old {
                 task.settings.config.scan(s)?;
@@ -167,7 +172,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
         }
         "usage" => {
             return Ok(
-                json!({"elapsedMs":task.elapsed().as_millis(),"seconds":task.settings.seconds,"fuel":task.fuel,"fuelLimit":task.settings.fuel,"memory":task.memory,"memoryLimit":task.settings.memory,"outputBytes":task.output}),
+                json!({"elapsedMs":task.elapsed().as_millis(),"seconds":task.settings.config.limits.seconds,"fuel":fuel,"fuelLimit":task.settings.config.limits.fuel,"totalFuel":task.fuel,"totalFuelLimit":task.total_fuel_limit(),"invocations":task.invocations,"memory":task.memory,"memoryLimit":task.settings.config.limits.memory_bytes(),"outputBytes":task.output,"outputLimit":limits.output_bytes(),"fileLimit":limits.file_bytes(),"hostCalls":task.calls,"hostCallLimit":limits.max_host_calls,"scriptDepthLimit":limits.max_script_depth}),
             );
         }
         "net" => {

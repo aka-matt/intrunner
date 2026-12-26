@@ -71,7 +71,7 @@ fn directory(d: &Dir, name: &str) -> Result<Dir> {
     );
     Ok(next)
 }
-pub struct Workspace(Dir, Vec<(u64, u64)>);
+pub struct Workspace(Dir, Vec<(u64, u64)>, usize);
 pub type Snapshot = (String, u64, u64);
 impl Workspace {
     pub fn open(root: &Path, private: &[&Path]) -> Result<Self> {
@@ -169,7 +169,7 @@ impl Workspace {
             let protected = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
             blocked.push(identity(&protected.dir_metadata()?));
         }
-        Ok(Self(dir, blocked))
+        Ok(Self(dir, blocked, FILE as usize))
     }
     fn dir(&self, path: &str) -> Result<Dir> {
         let mut d = self.0.try_clone()?;
@@ -229,9 +229,13 @@ impl Workspace {
         ensure!(allowed(name), "文件路径无效或受保护");
         Ok((self.dir(dir)?, name))
     }
+    pub fn with_file_limit(mut self, bytes: usize) -> Self {
+        self.2 = bytes;
+        self
+    }
     pub fn snapshot(&self, path: &str) -> Result<Option<Snapshot>> {
         let (d, n) = self.target(path)?;
-        snapshot(&d, n)
+        snapshot(&d, n, self.2)
     }
     pub fn read(&self, path: &str) -> Result<String> {
         Ok(self.snapshot(path)?.context("文件不存在")?.0)
@@ -243,7 +247,7 @@ impl Workspace {
         text: &str,
         check: impl Fn() -> Result<()>,
     ) -> Result<()> {
-        ensure!(text.len() <= FILE as usize, "文件过大");
+        ensure!(text.len() <= self.2, "文件过大");
         let (d, n) = self.target(path)?;
         let tmp = format!(".intrunner-{}", crate::random()?);
         let mut opts = OpenOptions::new();
@@ -260,11 +264,12 @@ impl Workspace {
             let id = identity(&file.metadata()?);
             drop(file);
             ensure!(
-                snapshot(&d, &tmp)?.is_some_and(|(s, dev, ino)| s == text && (dev, ino) == id),
+                snapshot(&d, &tmp, self.2)?
+                    .is_some_and(|(s, dev, ino)| s == text && (dev, ino) == id),
                 "临时文件变更"
             );
             ensure!(
-                &snapshot(&d, n)? == old
+                &snapshot(&d, n, self.2)? == old
                     && identity(&self.target(path)?.0.dir_metadata()?)
                         == identity(&d.dir_metadata()?),
                 "目标已变更"
@@ -299,7 +304,7 @@ fn open_file(d: &Dir, n: &str) -> Result<cap_std::fs::File> {
     );
     Ok(f)
 }
-fn snapshot(d: &Dir, n: &str) -> Result<Option<Snapshot>> {
+fn snapshot(d: &Dir, n: &str, limit: usize) -> Result<Option<Snapshot>> {
     match d.symlink_metadata(n) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => bail!(e),
@@ -308,8 +313,8 @@ fn snapshot(d: &Dir, n: &str) -> Result<Option<Snapshot>> {
     let file = open_file(d, n)?;
     let m = file.metadata()?;
     let mut s = String::new();
-    file.take(FILE + 1).read_to_string(&mut s)?;
-    ensure!(s.len() <= FILE as usize, "文件过大");
+    file.take(limit as u64 + 1).read_to_string(&mut s)?;
+    ensure!(s.len() <= limit, "文件过大");
     Ok(Some((s, m.dev(), m.ino())))
 }
 

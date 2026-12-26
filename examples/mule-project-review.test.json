@@ -53,5 +53,69 @@
     "inputs": [],
     "output": [],
     "writes": {}
+  },
+  {
+    "name": "Markdown delegates to formatter",
+    "args": {
+      "yaml": "configs",
+      "format": "markdown"
+    },
+    "files": {},
+    "inputs": [],
+    "expected": "# demo\n",
+    "writes": {},
+    "output": [],
+    "calls": [
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-pom-audit",
+          {
+            "path": "pom.xml"
+          }
+        ],
+        "result": {
+          "artifactId": "demo"
+        }
+      },
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-yaml-audit",
+          {
+            "dir": "configs"
+          }
+        ],
+        "result": {
+          "common": 1
+        }
+      },
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-xml-summary",
+          {
+            "dir": "src/main/mule"
+          }
+        ],
+        "result": []
+      },
+      {
+        "op": "scripts.run",
+        "args": [
+          "mule-report-markdown",
+          {
+            "pom": {
+              "artifactId": "demo"
+            },
+            "yaml": {
+              "common": 1
+            },
+            "xml": []
+          }
+        ],
+        "result": "# demo\n"
+      }
+    ]
   }
 ]

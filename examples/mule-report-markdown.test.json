@@ -1,0 +1,88 @@
+[
+  {
+    "name": "Empty collections",
+    "args": {
+      "pom": {
+        "artifactId": "demo",
+        "version": "1",
+        "rows": []
+      },
+      "yaml": {
+        "paths": [],
+        "matrix": [],
+        "common": 0
+      },
+      "xml": []
+    },
+    "files": {},
+    "inputs": [],
+    "expected": "# MuleSoft 工程审查\n\n项目 demo · 版本 1\n\n0 个项目属性，0 个 Profile，0 个 YAML 文件，0 个 XML 文件。\n\n## YAML 配置\n\n0 个配置键，其中 0 个在所有文件中出现。\n\n## XML 流程\n\n0 个 Flow，0 个 Sub-flow，0 个 flow-ref。\n",
+    "writes": {},
+    "output": []
+  },
+  {
+    "name": "Tables and escaping",
+    "args": {
+      "pom": {
+        "artifactId": "a|b",
+        "version": "2",
+        "rows": [
+          {
+            "scope": "Properties",
+            "key": "runtime",
+            "value": "4",
+            "reviews": []
+          },
+          {
+            "scope": "dev",
+            "key": "id",
+            "value": "dev",
+            "reviews": []
+          },
+          {
+            "scope": "dev",
+            "key": "limit",
+            "value": "-",
+            "reviews": [
+              "Missing"
+            ]
+          }
+        ]
+      },
+      "yaml": {
+        "paths": [
+          "dev.yaml"
+        ],
+        "matrix": [
+          {
+            "key": "a",
+            "present": [
+              true
+            ],
+            "all": true
+          }
+        ],
+        "common": 1
+      },
+      "xml": [
+        {
+          "file": "demo.xml",
+          "flows": [
+            "a",
+            "b"
+          ],
+          "subFlows": [],
+          "flowRefs": [
+            "<x>"
+          ],
+          "globals": 0
+        }
+      ]
+    },
+    "files": {},
+    "inputs": [],
+    "expected": "# MuleSoft 工程审查\n\n项目 a&#124;b · 版本 2\n\n1 个项目属性，1 个 Profile，1 个 YAML 文件，1 个 XML 文件。\n\n## 项目属性\n\n| 属性 | 值 |\n|---|---|\n| runtime | 4 |\n\n## Profile 对比\n\n| 配置项 | dev |\n|---|---|\n| limit | 缺失 |\n\n## POM 审查提示\n\n| 范围 | 配置项 | 发现 |\n|---|---|---|\n| dev | limit | Missing |\n\n请核对缺失项和覆盖项。未发现直接构建引用的变量仍可能由部署流程使用。\n\n## YAML 配置\n\n1 个配置键，其中 1 个在所有文件中出现。\n\n| 配置键 | dev.yaml | 全部存在 |\n|---|---|---|\n| a | ✓ | 是 |\n\n## XML 流程\n\n2 个 Flow，0 个 Sub-flow，1 个 flow-ref。\n\n| 文件 | Flow | Sub-flow | 引用目标 | 全局元素 |\n|---|---|---|---|---|\n| demo.xml | a<br>b | — | &lt;x&gt; | 0 |\n",
+    "writes": {},
+    "output": []
+  }
+]

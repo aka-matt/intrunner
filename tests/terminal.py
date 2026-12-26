@@ -229,9 +229,40 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     saved("zchild",'for(let i=0;i<130;i++) await system.usage(); return 1')
     saved("zparent",'for(let i=0;i<130;i++) await system.usage(); return await scripts.run("zchild")')
     terminal(["--fuel","20000000","run","zparent"],[run,run,("共享请求次数超额","")],False)
+    config_path = private / "config.json"
+    original = config_path.read_text()
+    limits = dict(fuel=20000000, seconds=12, memory_mib=48, max_host_calls=260,
+                  max_file_kib=1, max_output_kib=1, max_script_depth=1)
+    config_path.write_text(json.dumps(dict(json.loads(original), limits=limits)))
+    terminal(["run","zparent"],[run,("调用深度","")],False)
+    saved("zlimits",'for(let i=0;i<260;i++) await system.usage(); return 1')
+    terminal(["run","zlimits"],[run,("另存脚本","n\r")])
+    assert json.loads((private/"last-task.json").read_text())["limits"] == limits
+    saved("zlimits",'return "x".repeat(1025)')
+    terminal(["--fuel","1000000","run","zlimits"],[run,("累计输出超额","")],False)
+    assert json.loads((private/"last-task.json").read_text())["limits"]["fuel"] == 1000000
+    (work/"large.txt").write_text("x"*1025)
+    saved("zlimits",'return (await fs.readText("large.txt")).length')
+    terminal(["run","zlimits"],[run,("文件过大","")],False)
+    config_path.write_text(original)
     saved("zchild",'return "x".repeat(140000)')
     saved("zparent",'return await scripts.run("zchild")')
     terminal(["--fuel","20000000","run","zparent"],[run,run,("累计输出超额","")],False)
+    # A parent and four sequential calls each get a fresh allowance.
+    saved("zchild", 'const u=await system.usage(); if(u.fuelLimit!==100000) throw 1; return u.invocations')
+    saved("zparent", """
+        for(let i=2;i<=5;i++) if(await scripts.run("zchild")!==i) throw 1;
+        const u=await system.usage();
+        if(u.totalFuelLimit!==500000 || u.fuel>=u.totalFuel) throw 1;
+        return u.invocations
+    """)
+    terminal(["--fuel","100000","run","zparent"],[run]*5+[("另存脚本","n\r")])
+    usage=json.loads((private/"last-task.json").read_text())
+    assert usage["invocations"]==5 and usage["total_fuel_limit"]==500000
+    assert 100000 < usage["fuel"] <= 500000
+    saved("zchild","while(true){}")
+    terminal(["--fuel","100000","run","zparent"],[run,run],False)
+    assert json.loads((private/"last-task.json").read_text())["status"]!="timeout"
     (work / "loop.js").write_text("async function main(){while(true){}}")
     terminal(["--seconds","1","--fuel","1000000000","run","loop.js"], [run], False)
     assert not (home / ".intrunner").exists()

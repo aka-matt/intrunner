@@ -38,6 +38,7 @@ struct MockCall {
 }
 #[derive(Default)]
 pub struct Mock {
+    limits: crate::limits::Limits,
     calls: VecDeque<MockCall>,
     files: Files,
     inputs: VecDeque<String>,
@@ -66,6 +67,7 @@ impl Mock {
                     .get(p)
                     .or_else(|| self.files.get(p))
                     .context("缺少模拟文件")?;
+                ensure!(text.len() <= self.limits.file_bytes(), "测试读取超额");
                 if op == "pomInfo" {
                     return crate::pom::info(text);
                 }
@@ -99,7 +101,10 @@ impl Mock {
             "write" => {
                 let p = path(arg(0)?)?;
                 let text = arg(1)?;
-                ensure!(text.len() <= FILE as usize, "测试写入超额");
+                ensure!(text.len() <= self.limits.file_bytes(), "测试写入超额");
+                if let Some(old) = self.writes.get(p).or_else(|| self.files.get(p)) {
+                    ensure!(old.len() <= self.limits.file_bytes(), "测试读取超额");
+                }
                 if let Some((parent, _)) = p.rsplit_once('/') {
                     ensure!(
                         self.files
@@ -243,6 +248,7 @@ pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<Vec<Failure>
             ensure!(path(key)? == key, "测试文件名需使用规范相对路径");
         }
         task.mock = Some(Mock {
+            limits: task.settings.config.limits,
             files: case.files.clone(),
             inputs: case.inputs.clone().into(),
             calls: case.calls.clone().into(),

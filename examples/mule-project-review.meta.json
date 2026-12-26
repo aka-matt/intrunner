@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "组合 POM、YAML 和 XML 分析结果",
-  "parameters": "{pom?: string, yaml?: string, xml?: string}",
-  "returns": "{pom,yaml,xml}",
-  "sha256": "61103449c25da68968a1a7e7c760bf5260997ae99d5b5e4cfb1387fcf5b04286"
+  "parameters": "{pom?: string, yaml?: string, xml?: string, format?: \"json\" | \"markdown\"}",
+  "returns": "默认 {pom,yaml,xml} 或 Markdown 字符串",
+  "sha256": "4dfdebf4b4d55da4daa6f8ac2a0db6f5d721305b66a71968c03236d5310e320e"
 }
