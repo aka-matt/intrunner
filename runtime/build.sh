@@ -18,6 +18,12 @@ git show HEAD:bin/BUILD.bazel > bin/BUILD.bazel
 cat "$root/runtime/worker.bazel" >> bin/BUILD.bazel
 bazel_cmd=("${BAZEL:-bazel}")
 if [[ -n "${BAZEL_ROOT:-}" ]]; then bazel_cmd+=("--output_user_root=$BAZEL_ROOT"); fi
-"${bazel_cmd[@]}" test --jobs="${JOBS:-6}" //tests/suites/host:example
-"${bazel_cmd[@]}" build --jobs="${JOBS:-6}" //bin:intrunner_worker //:cargo_workspace
+# Limit concurrent upstream downloads independently of compilation jobs.
+build_flags=(--jobs="${JOBS:-6}" --http_max_parallel_downloads=3)
+if [[ -n "${BAZEL_CACHE_DIR:-}" ]]; then
+    build_flags+=("--repository_cache=$BAZEL_CACHE_DIR/bazel-repository"
+                  "--disk_cache=$BAZEL_CACHE_DIR/bazel-disk")
+fi
+"${bazel_cmd[@]}" test "${build_flags[@]}" //tests/suites/host:example
+"${bazel_cmd[@]}" build "${build_flags[@]}" //bin:intrunner_worker //:cargo_workspace
 install -m 755 bazel-bin/bin/intrunner_worker "$root/target/$profile/"
