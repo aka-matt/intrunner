@@ -14,11 +14,11 @@ jobs:
       fail-fast: false
       # matrix:
       #  os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    # runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.101.0 --profile minimal
-      - uses: bazel-contrib/setup-bazel@0.15.0
+      - uses: bazel-contrib/setup-bazel@0.19.2
       - run: chmod +x runtime/build.sh
       - run: runtime/build.sh release
       - run: python3 tests/worker.py target/release/intrunner_worker
