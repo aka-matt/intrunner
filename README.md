@@ -39,6 +39,20 @@ CLI 的 `--args` 接受 JSON，省略时传入空对象。TUI 选中库脚本后
 ./intrunner --workdir ./temp_workdir run mule-project-review
 ```
 
+Windows 终端可能在传参时去掉 JSON 内部的双引号。要选择 Markdown 输出，在 PowerShell 中可用 `--%` 停止解析后续参数。该行后面的路径和参数请直接写成字面量。
+
+```powershell
+.\intrunner.exe --% --workdir ./temp_workdir run mule-project-review --args "{\"format\":\"markdown\"}"
+```
+
+在 cmd.exe 中使用以下命令。
+
+```bat
+.\intrunner.exe --workdir ./temp_workdir run mule-project-review --args "{\"format\":\"markdown\"}"
+```
+
+也可以在 TUI 中选中脚本，按 a 后直接输入 `{"format":"markdown"}`。
+
 首次使用可把 examples 中四组 `mule-*` 的 .js、.meta.json 和 .test.json 文件一起复制到主程序旁的 scripts 目录。以下是 [组合脚本](examples/mule-project-review.js) 的简化示例。
 
 ```js

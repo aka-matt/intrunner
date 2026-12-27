@@ -86,7 +86,7 @@ jobs:
       - run: INTRUNNER_TEST_WORKER=target/release/intrunner_worker cargo test --locked native_round_trip -- --ignored
       - run: python3 tests/terminal.py target/release/intrunner
       - run: python3 runtime/package.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: intrunner-ubuntu-24.04
           #name: intrunner-${{ matrix.os }}
@@ -111,7 +111,7 @@ jobs:
             cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
       - run: rustup toolchain install 1.101.0 --profile minimal
       - run: cargo test --locked
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: bazel-source
           path: target
@@ -133,7 +133,7 @@ jobs:
           $env:INTRUNNER_TEST_WORKER = "target/release/intrunner_worker.exe"
           cargo test --locked native_round_trip -- --ignored
           python runtime/package.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: intrunner-windows
           path: target/intrunner-*.zip

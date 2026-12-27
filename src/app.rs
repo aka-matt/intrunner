@@ -452,7 +452,15 @@ impl Task {
             }
             if let Some(raw) = args {
                 self.settings.config.scan(raw)?;
-                input = serde_json::from_str(raw).context("参数必须是有效 JSON")?;
+                input = serde_json::from_str(raw).map_err(|e| {
+                    let hint = if cfg!(windows) {
+                        "。若使用命令行，请检查终端是否移除了 JSON 双引号，参见 README 的 Windows 示例"
+                    } else {
+                        ""
+                    };
+                    let message = format!("参数必须是有效 JSON（第 {} 行，第 {} 列）{hint}", e.line(), e.column());
+                    anyhow::Error::new(e).context(message)
+                })?;
                 self.settings.config.scan(&input.to_string())?;
                 self.private = true;
                 self.info(format!("运行参数 {input}"));
@@ -519,7 +527,9 @@ impl Task {
                 self.info(review);
                 break;
             }
-            self.info("正在执行模拟测试（无真实文件或网络访问）");
+            if only || requirement.is_some() {
+                self.info("正在执行模拟测试（无真实文件或网络访问）");
+            }
             let failures = crate::checks::run(self, &script.source, &script.tests)?;
             self.info(review);
             if failures.is_empty() {
