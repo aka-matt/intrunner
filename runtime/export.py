@@ -48,3 +48,27 @@ tests = worker / "tests"
 tests.mkdir(exist_ok=True)
 shutil.copyfile(root / "tests/suites/host/example.rs", tests / "example.rs")
 shutil.copytree(root / "tests/suites/host/example_cases", tests / "example_cases", dirs_exist_ok=True)
+
+
+def adapt_integer_issuer(source):
+    # LLVM's Windows COFF writer traps on the upstream 64 KiB static.
+    # Keep all 52 significant pointer bits and use the remaining 36 bits
+    # of the 11-byte serial for a checked, non-wrapping counter.
+    replacements = [
+        ("sixteen\n// known zero bits, leaving forty", "twelve\n// known zero bits, leaving 36"),
+        ("#[repr(align(65536))]", "#[repr(align(4096))]"),
+        ("(1 << 40) - 1", "(1 << 36) - 1"),
+        ("let [_, _, a2, a3, a4, a5, a6, a7] = address;",
+         "let [_, a1, a2, a3, a4, a5, a6, a7] = address;"),
+        ("serial: [a2, a3, a4, a5, a6, a7, n0, n1, n2, n3, n4]",
+         "serial: [a1 | n4, a2, a3, a4, a5, a6, a7, n0, n1, n2, n3]"),
+    ]
+    for old, new in replacements:
+        if source.count(old) != 1:
+            raise ValueError(f"Review Windows IntegerIssuer patch for upstream change: {old}")
+        source = source.replace(old, new)
+    return "// Modified by intrunner for Windows COFF alignment and ID packing.\n" + source
+
+
+issuer = crates / "jillclimb_integer_id/lib.rs"
+issuer.write_text(adapt_integer_issuer(issuer.read_text()))

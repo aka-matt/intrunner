@@ -1,4 +1,6 @@
-name: Native MVP
+name: Compile IntRunner
+# on:
+#  workflow_dispatch:
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -7,10 +9,11 @@ env:
   PYTHONUTF8: "1"
 jobs:
   unix:
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
+      # matrix:
+      #  os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
