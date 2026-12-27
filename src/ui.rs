@@ -247,7 +247,7 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                     .border_style(Style::new().fg(Color::Cyan))
             };
             f.render_stateful_widget(
-                List::new(names.iter().map(String::as_str))
+                List::new(names.iter().map(|name| settings.config.clean(name)))
                     .block(block(" 脚本库 "))
                     .highlight_style(Style::new().black().on_cyan()),
                 left,
@@ -365,7 +365,10 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                     } else {
                         dialog = Some(Dialog::new(
                             Mode::Resume,
-                            format!("恢复草稿 · 输入名称\n{}", names.join("\n")),
+                            format!(
+                                "恢复草稿 · 输入名称\n{}",
+                                settings.config.clean(&names.join("\n"))
+                            ),
                             false,
                         ))
                     }
@@ -400,7 +403,7 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                     if let Some(name) = names.get(index) {
                         dialog = Some(Dialog::new(
                             Mode::Arguments(name.clone()),
-                            format!("{name} · JSON 参数（勿输入密钥）"),
+                            format!("{} · JSON 参数（勿输入密钥）", settings.config.clean(name)),
                             false,
                         ))
                     }

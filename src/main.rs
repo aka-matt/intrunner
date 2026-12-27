@@ -78,13 +78,13 @@ fn main() -> Result<()> {
     match args.cmd {
         Command::Drafts => {
             for name in settings.drafts()? {
-                println!("{name}")
+                println!("{}", settings.config.clean(&name))
             }
         }
         Command::Migrate => println!("已导入 {} 个文件", settings.migrate()?),
         Command::List => {
             for name in settings.list()? {
-                println!("{name}")
+                println!("{}", settings.config.clean(&name))
             }
         }
         Command::Tui => ui::tui(settings)?,

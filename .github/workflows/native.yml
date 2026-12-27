@@ -73,7 +73,7 @@ jobs:
           python3 runtime/export.py target/jillclimb
           tar -C target/native -czf target/native.tar.gz Cargo.toml crates
       - if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bazel-source
           path: |

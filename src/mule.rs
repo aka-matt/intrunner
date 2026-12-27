@@ -54,7 +54,7 @@ impl Projection<'_> {
                 || SECURE_REFERENCE.is_match(attr.value())
                 || (named_secret && !matches!(attr.name(), "name" | "key" | "variableName"));
             let value = if hide { MASK } else { attr.value() };
-            self.config.scan(value)?;
+            self.config.scan(value);
             attrs.insert(key.into(), Value::String(value.into()));
         }
         let mut text = String::new();
@@ -71,7 +71,7 @@ impl Projection<'_> {
         } else if masked || named_secret || SECURE_REFERENCE.is_match(&text) {
             text = MASK.into();
         }
-        self.config.scan(&text)?;
+        self.config.scan(&text);
         let mut result =
             json!({"tag":tag,"localName":local,"namespace":namespace,"line":line,"text":text});
         result["attributes"] = Value::Object(attrs);
@@ -109,7 +109,7 @@ pub fn parse(source: &str, config: &Config) -> Result<Value> {
         encoded.len() <= FILE as usize,
         "Mule XML 解析结果超过 1 MiB"
     );
-    config.scan(&encoded)?;
+    config.scan(&encoded);
     Ok(value)
 }
 
@@ -152,15 +152,30 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_roots_entities_deep_or_sensitive_input() {
+    fn warns_once_for_sensitive_text_and_attributes_without_rejecting_xml() {
+        let mut config = Config::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        config.log_warnings_to(tx);
+        let doc = parse(
+            "<mule><flow name='main'><x value='Bearer&#32;hidden'>Bearer hidden</x></flow></mule>",
+            &config,
+        )
+        .unwrap();
+        assert_eq!(doc["children"][0]["attributes"]["name"], "main");
+        assert!(
+            matches!(rx.try_recv(), Ok(crate::app::Event::Info(s)) if s.contains("警告") && !s.contains("hidden"))
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_roots_entities_or_deep_input() {
         let c = Config::default();
         for xml in [
             "<project/>",
             "<mule xmlns='urn:other'/>",
             "<mule>",
             "<!DOCTYPE mule><mule/>",
-            "<mule><x>Bearer&#32;hidden</x></mule>",
-            "<mule><x value='Bearer&#32;hidden'/></mule>",
         ] {
             assert!(parse(xml, &c).is_err());
         }

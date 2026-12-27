@@ -233,7 +233,7 @@ pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<Vec<Failure>
     ensure!((1..=12).contains(&cases.len()), "需要 1–12 个测试用例");
     let data = serde_json::to_string(cases)?;
     ensure!(data.len() <= FILE as usize, "测试数据过大");
-    task.settings.config.scan(&data)?;
+    task.settings.config.scan(&data);
     let mut failures = Vec::new();
     for (index, case) in cases.iter().enumerate() {
         task.check()?;
@@ -289,10 +289,10 @@ pub fn run(task: &mut Task, source: &str, cases: &[Case]) -> Result<Vec<Failure>
             }
         };
         if let Some(value) = &mock.result {
-            task.settings.config.scan(&value.to_string())?;
+            task.settings.config.scan(&value.to_string());
         }
         let diff = difference(case, &mock);
-        task.settings.config.scan(&diff.to_string())?;
+        task.settings.config.scan(&diff.to_string());
         task.info(format!("[FAIL] {:?} — {reason} {diff}", case.name));
         failures.push(Failure {
             case: index + 1,

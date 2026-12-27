@@ -185,11 +185,22 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     assert json.loads(result.stdout) == ["database.host", "database.password"]
     assert b"dummy-example" not in result.stderr and b"forbidden" not in result.stderr
     (work/"private.xml").write_text('<mule><logger message="forbidd&#101;n"/></mule>')
+    for expr, expected in [
+        ('(await fs.readText("dev.yaml")).length', len((work/"dev.yaml").read_text())),
+        ('(await fs.yamlKeys("private.yaml")).length', 1),
+        ('(await fs.muleXml("private.xml")).elements.length', 1),
+        ('await fs.readText("dev.yaml")', "[已脱敏]"),
+    ]:
+        (work/"warn.js").write_text("async function main(){return "+expr+"}")
+        result = subprocess.run([binary,"--workdir",work,"run","warn.js"],
+                                capture_output=True,env=env,check=True)
+        assert json.loads(result.stdout) == expected
+        assert result.stderr.count("警告：检测到疑似敏感内容".encode()) == 1
+        assert b"forbidden" not in result.stderr and b"dummy-example" not in result.stderr
     for code in [
-        'await fs.readText("dev.yaml")',
-        'await fs.yamlKeys("private.yaml")',
         'await fs.yamlKeys("dev.yaml"); await ai.ask("upload")',
-        'await fs.muleXml("private.xml")',
+        'await fs.muleXml("private.xml"); await ai.ask("upload")',
+        'await fs.muleXml("mule.xml","structure")',
         'await fs.muleXml("../mule.xml")',
         'await fs.muleXml("mule.xml"); await ai.ask("upload")',
         'await Promise.all([fs.muleXml("mule.xml"),ai.ask("upload")])',
@@ -197,11 +208,17 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         'await fs.entries("."); await ai.ask("upload")',
         'await fs.readText("notes.txt"); await ai.ask("upload")',
         'await Promise.all([fs.list("."), ai.ask("upload")])',
-        'await ai.ask("for"+"bidden")',
-        'await net.request({url:"'+url+'",method:"POST",body:"for"+"bidden"})',
     ]:
         (work / "blocked.js").write_text("async function main(){"+code+";return 1}")
         terminal(["run", "blocked.js"], [], False)
+    for code in [
+        'await ai.ask("for"+"bidden")',
+        'await net.request({url:"'+url+'",method:"POST",body:"for"+"bidden"})',
+        'await fs.writeText("no.txt","for"+"bidden")',
+    ]:
+        (work/"approval.js").write_text("async function main(){"+code+";return 1}")
+        terminal(["run","approval.js"], [("预览已脱敏","n\r")], False)
+    assert not (work/"no.txt").exists()
     assert len(requests) == 2
     library=home/"scripts"
     def saved(name, body):
@@ -276,10 +293,8 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     terminal(["--seconds","1","--fuel","1000000000","run","loop.js"], [], False)
     assert not (home / ".intrunner").exists()
     assert json.loads((private/"last-task.json").read_text())["status"]=="timeout"
-    (work / "secret.txt").write_text("forbidden")
-    for code in ['await fs.readText("secret.txt")', 'await io.print("a".repeat(262145))']:
-        (work / "limit.js").write_text("async function main(){"+code+";return 1}")
-        terminal(["--fuel","20000000","run","limit.js"], [], False)
+    (work / "limit.js").write_text('async function main(){await io.print("a".repeat(262145));return 1}')
+    terminal(["--fuel","20000000","run","limit.js"], [], False)
     terminal(["tui"], [("脚本库","g"),("任务需求","count\r"),("允许单次发送",yes),
                        run, ("脚本提问","foo\r"),("确认写入",yes),("另存脚本",yes),
                        ("新名称","reverse\r"),("完成","q")])

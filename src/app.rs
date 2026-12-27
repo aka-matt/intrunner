@@ -100,8 +100,8 @@ impl Settings {
             if e.file_type()?.is_file()
                 && let Some(s) = e.file_name().to_str().and_then(|v| v.strip_suffix(".js"))
                 && valid(s)
-                && self.config.scan(s).is_ok()
             {
+                self.config.scan(s);
                 names.push(s.to_owned())
             }
         }
@@ -261,8 +261,8 @@ impl Settings {
             if e.file_type()?.is_dir()
                 && let Some(s) = e.file_name().to_str()
                 && valid(s)
-                && self.config.scan(s).is_ok()
             {
+                self.config.scan(s);
                 names.push(s.to_owned())
             }
         }
@@ -277,13 +277,13 @@ impl Settings {
         history: &[Attempt],
     ) -> Result<()> {
         ensure!(valid(name), "无效草稿名");
-        self.config.scan(name)?;
+        self.config.scan(name);
         let dir = self.draft_dir()?;
         let dst = dir.join(name);
         ensure!(!dst.try_exists()?, "同名草稿已存在");
         let data=serde_json::json!({"requirement":requirement,"script":{"name":script.name,"description":script.description,"tests":script.tests,"parameters":script.parameters,"returns":script.returns,"source":""},"history":history}).to_string();
         ensure!(data.len() <= FILE as usize, "草稿过大");
-        self.config.scan(&data)?;
+        self.config.scan(&data);
         let tmp = tempfile::tempdir_in(&dir)?;
         fs::write(tmp.path().join("script.js"), &script.source)?;
         fs::write(tmp.path().join("draft.json"), data)?;
@@ -295,7 +295,7 @@ impl Settings {
         let d = self.draft_dir()?.join(name);
         ensure!(d.symlink_metadata()?.is_dir(), "草稿目录无效");
         let data = String::from_utf8(read_record(d.join("draft.json"))?)?;
-        self.config.scan(&data)?;
+        self.config.scan(&data);
         let mut draft: Draft = serde_json::from_str(&data)?;
         draft.script.source = String::from_utf8(read_record(d.join("script.js"))?)?;
         Ok(draft)
@@ -366,7 +366,7 @@ impl Task {
             .send(Event::Info(self.settings.config.clean(s.as_ref())));
     }
     pub fn charge_output(&mut self, s: &str) -> Result<()> {
-        self.settings.config.scan(s)?;
+        self.settings.config.scan(s);
         self.output += s.len();
         ensure!(
             self.output <= self.settings.config.limits.output_bytes(),
@@ -376,8 +376,14 @@ impl Task {
     }
     pub fn output(&mut self, s: String) -> Result<()> {
         self.charge_output(&s)?;
+        // Keep stdout valid JSON even when the entire return value is masked.
+        let output = if self.settings.config.is_sensitive(&s) {
+            serde_json::to_string("[已脱敏]")?
+        } else {
+            self.settings.config.clean(&s)
+        };
         self.tx
-            .send(Event::Output(self.settings.config.clean(&s)))
+            .send(Event::Output(output))
             .map_err(|_| anyhow::anyhow!("界面关闭"))
     }
     pub fn wait<T>(&mut self, rx: Receiver<T>) -> Result<T> {
@@ -452,7 +458,7 @@ impl Task {
                 root = script.clone();
             }
             if let Some(raw) = args {
-                self.settings.config.scan(raw)?;
+                self.settings.config.scan(raw);
                 input = serde_json::from_str(raw).map_err(|e| {
                     let hint = if cfg!(windows) {
                         "。若使用命令行，请检查终端是否移除了 JSON 双引号，参见 README 的 Windows 示例"
@@ -462,7 +468,7 @@ impl Task {
                     let message = format!("参数必须是有效 JSON（第 {} 行，第 {} 列）{hint}", e.line(), e.column());
                     anyhow::Error::new(e).context(message)
                 })?;
-                self.settings.config.scan(&input.to_string())?;
+                self.settings.config.scan(&input.to_string());
                 self.private = true;
                 self.info(format!("运行参数 {input}"));
             }
@@ -482,7 +488,7 @@ impl Task {
                 (draft.script, true)
             }
             Command::Generate { task } => {
-                self.settings.config.scan(&task)?;
+                self.settings.config.scan(&task);
                 self.info(format!("需求  {task}"));
                 let script = crate::ai::generate(self, &task)?;
                 requirement = Some(task);
@@ -523,7 +529,7 @@ impl Task {
                 "{} · {}\n{}\n── 源码结束 ──",
                 script.name, script.description, script.source
             );
-            self.settings.config.scan(&review)?;
+            self.settings.config.scan(&review);
             if requirement.is_none() && !only && script.tests.is_empty() {
                 break;
             }
@@ -590,7 +596,7 @@ impl Task {
                 "2" if !exhausted => {
                     guidance = self.prompt("修复指导（将发送给模型，勿输入敏感信息）", false)?;
                     ensure!(!guidance.trim().is_empty(), "指导不能为空");
-                    self.settings.config.scan(&guidance)?;
+                    self.settings.config.scan(&guidance);
                 }
                 "1" if !exhausted && !blocked => (),
                 _ => bail!("测试未通过，已停止"),
@@ -630,7 +636,7 @@ impl Task {
         self.check()?;
         if self.authoring && self.prompt(SAVE, true)? == "y" {
             let name = self.prompt(&format!("新名称（建议 {}）", script.name), false)?;
-            self.settings.config.scan(&name)?;
+            self.settings.config.scan(&name);
             script.name = name;
             self.check()?;
             self.settings.save(script)?;
@@ -639,8 +645,9 @@ impl Task {
         Ok(())
     }
 }
-pub fn start(settings: Settings, cmd: Command) -> Job {
+pub fn start(mut settings: Settings, cmd: Command) -> Job {
     let (tx, rx) = mpsc::channel();
+    settings.config.log_warnings_to(tx.clone());
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
         rx,

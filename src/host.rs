@@ -22,12 +22,12 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
     );
     for v in args {
         if let Some(s) = v.as_str() {
-            task.settings.config.scan(s)?;
+            task.settings.config.scan(s);
         }
     }
     if matches!(op, "scripts.info" | "scripts.run") {
         ensure!(crate::app::valid(string(0)?), "只能调用脚本库中的名称");
-        task.settings.config.scan(&serde_json::to_string(args)?)?;
+        task.settings.config.scan(&serde_json::to_string(args)?);
     }
     if matches!(op, "muleXml" | "yamlKeys") {
         let text = if let Some(mock) = task.mock.as_mut() {
@@ -43,7 +43,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
         // Only key paths cross into JS. Credentials in YAML values stay in the host.
         let keys = crate::yaml::keys(&text)?;
         for key in &keys {
-            config.scan(key)?;
+            config.scan(key);
         }
         return Ok(json!(keys));
     }
@@ -95,7 +95,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
                 "子脚本 {name}{warning} · {}\n参数 {input}\n{}\n── 子脚本源码结束 ──",
                 child.description, child.source
             );
-            task.settings.config.scan(&review)?;
+            task.settings.config.scan(&review);
             if task.authoring {
                 task.info(review);
                 task.approve(crate::app::REVIEW)?;
@@ -115,7 +115,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
             task.private = true;
             let mut entries = vec![];
             for (name, dir) in task.fs.entries(string(0)?)? {
-                task.settings.config.scan(&name)?;
+                task.settings.config.scan(&name);
                 entries.push(json!({"name":name,"dir":dir}));
             }
             return Ok(Value::Array(entries));
@@ -124,17 +124,17 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
             task.private = true;
             let names = task.fs.list(string(0)?)?;
             for n in &names {
-                task.settings.config.scan(n)?;
+                task.settings.config.scan(n);
             }
             return Ok(json!(names));
         }
         "read" | "pomInfo" => {
             task.private = true;
             let text = task.fs.read(string(0)?)?;
-            task.settings.config.scan(&text)?;
+            task.settings.config.scan(&text);
             if op == "pomInfo" {
                 let info = crate::pom::info(&text)?;
-                task.settings.config.scan(&info.to_string())?;
+                task.settings.config.scan(&info.to_string());
                 return Ok(info);
             }
             return Ok(json!(text));
@@ -146,14 +146,21 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
             ensure!(text.len() <= limits.file_bytes(), "文件过大");
             let old = task.fs.snapshot(path)?;
             let before = if let Some((s, ..)) = &old {
-                task.settings.config.scan(s)?;
+                task.settings.config.scan(s);
                 format!("覆盖 {path:?}\n- {s:?}")
             } else {
                 format!("新建 {path:?}")
             };
             let preview = format!("{before}\n+ {text:?}\n确认写入？");
-            task.settings.config.scan(&preview)?;
-            task.approve(&preview)?;
+            task.settings.config.scan(&preview);
+            if task.settings.config.is_sensitive(&preview) {
+                task.approve(&format!(
+                    "{}\n预览已脱敏，确认写入原始内容？",
+                    task.settings.config.clean(path)
+                ))?;
+            } else {
+                task.approve(&preview)?;
+            }
             task.fs.write(path, &old, text, || task.check())?;
             task.written.push(path.into());
             task.info(format!("已写入 {path:?}"));
@@ -163,7 +170,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
             let p = string(0)?;
             ensure!(p.len() <= 4096, "输入提示过长");
             let value = task.prompt(&format!("[脚本提问，勿输入密钥] {p:?}"), false)?;
-            task.settings.config.scan(&value)?;
+            task.settings.config.scan(&value);
             return Ok(json!(value));
         }
         "print" => {

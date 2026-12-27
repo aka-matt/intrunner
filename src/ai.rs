@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read},
     path::Path,
-    sync::{LazyLock, mpsc},
+    sync::{Arc, LazyLock, Once, mpsc},
     time::Duration,
 };
 
@@ -40,6 +40,8 @@ pub struct Config {
     #[serde(skip)]
     ca: Option<reqwest::Certificate>,
     sensitive: Vec<String>,
+    #[serde(skip)]
+    warning: Option<Arc<dyn Fn() + Send + Sync>>,
     #[serde(rename = "api_key", alias = "apikey")]
     key: Option<String>,
 }
@@ -59,6 +61,7 @@ impl Default for Config {
             trust_private_ca: false,
             ca: None,
             sensitive: vec![],
+            warning: None,
             key: None,
         }
     }
@@ -118,20 +121,35 @@ impl Config {
             .or_else(|| std::env::var(&c.key_env).ok().filter(|v| !v.is_empty()));
         Ok(c)
     }
-    pub fn scan(&self, s: &str) -> Result<()> {
-        ensure!(
-            !SECRET.is_match(s)
-                && !self
-                    .sensitive
-                    .iter()
-                    .chain(self.key.iter())
-                    .any(|v| s.contains(v)),
-            "敏感内容已阻断"
-        );
-        Ok(())
+    pub fn log_warnings_to(&mut self, tx: mpsc::Sender<crate::app::Event>) {
+        let once = Once::new();
+        self.warning = Some(Arc::new(move || {
+            once.call_once(|| {
+                let _ = tx.send(crate::app::Event::Info(
+                    "警告：检测到疑似敏感内容，任务继续。请核对写入和外发请求。".into(),
+                ));
+            });
+        }));
+    }
+    pub fn is_sensitive(&self, s: &str) -> bool {
+        SECRET.is_match(s)
+            || self
+                .sensitive
+                .iter()
+                .chain(self.key.iter())
+                .any(|v| s.contains(v))
+    }
+    pub fn scan(&self, s: &str) {
+        if self.is_sensitive(s) {
+            if let Some(warn) = &self.warning {
+                warn();
+            } else {
+                eprintln!("警告：检测到疑似敏感内容");
+            }
+        }
     }
     pub fn clean(&self, s: &str) -> String {
-        if self.scan(s).is_err() {
+        if self.is_sensitive(s) {
             return "[已脱敏]".into();
         }
         s.chars().map(|c| {
@@ -172,7 +190,7 @@ impl Script {
             &self.returns,
             &self.source,
         ] {
-            c.scan(s)?;
+            c.scan(s);
         }
         Ok(())
     }
@@ -214,8 +232,8 @@ impl Request {
             self.body.len() <= FILE as usize && self.url.len() <= 4096,
             "外发超额"
         );
-        c.scan(&self.url)?;
-        c.scan(&self.body)?;
+        c.scan(&self.url);
+        c.scan(&self.body);
         for (k, v) in &self.headers {
             ensure!(
                 matches!(k.as_str(), "accept" | "content-type")
@@ -223,8 +241,8 @@ impl Request {
                     && v.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
                 "请求头受限"
             );
-            c.scan(k)?;
-            c.scan(v)?;
+            c.scan(k);
+            c.scan(v);
         }
         Ok(url)
     }
@@ -256,8 +274,16 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
         },
         r.body
     );
-    task.settings.config.scan(&preview)?;
-    task.approve(&preview)?;
+    task.settings.config.scan(&preview);
+    if c.is_sensitive(&preview) {
+        task.approve(&format!(
+            "{} {}\n含疑似敏感内容，预览已脱敏，原始请求将发送。允许单次发送？",
+            r.method,
+            c.clean(url.as_str())
+        ))?;
+    } else {
+        task.approve(&preview)?;
+    }
     task.check()?;
     let (tx, rx) = mpsc::channel();
     let progress = task.progress_sender();
@@ -317,7 +343,7 @@ pub fn send(task: &mut Task, r: Request, ai: bool) -> Result<String> {
         let _ = tx.send(response);
     });
     let text = task.wait(rx)??;
-    task.settings.config.scan(&text)?;
+    task.settings.config.scan(&text);
     Ok(text)
 }
 const MODULES: &[(&str, &str, &[&str])] = &[
@@ -469,13 +495,13 @@ fn read_prompt(dir: &Path, c: &Config, file: &str) -> Result<String> {
         text.len() <= FILE as usize && !text.trim().is_empty(),
         "提示词为空或超额"
     );
-    c.scan(&text)?;
+    c.scan(&text);
     Ok(text)
 }
 
 pub fn chat(task: &mut Task, text: &str, prompt: Option<String>) -> Result<String> {
     let c = &task.settings.config;
-    c.scan(text)?;
+    c.scan(text);
     ensure!(
         !c.model.is_empty(),
         "请配置 主程序旁 data/config.json 的 endpoint 和 model"
@@ -723,7 +749,7 @@ mod tests {
             "-----BEGIN PRIVATE KEY-----",
             "password=abc",
         ] {
-            assert!(c.scan(v).is_err());
+            assert!(c.is_sensitive(v));
             assert_eq!(c.clean(v), "[已脱敏]");
         }
         assert!(!c.clean("\x1b[31m\u{202e}").contains(['\x1b', '\u{202e}']));
