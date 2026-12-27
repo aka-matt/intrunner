@@ -176,9 +176,19 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         return [doc.flows[0].attributes.name,doc.subFlows[0].attributes.name,
                 doc.elements[1]===doc.flows[0].children[0],doc.globals.length];
     }""")
-    terminal(["run","mule.js"], [run, ('["main","sub",true,0]',""),("另存脚本","n\r")])
+    terminal(["run","mule.js"], [('["main","sub",true,0]',"")])
+    (work/"dev.yaml").write_text("database:\n  password: dummy-example\n  host: forbidden\n")
+    (work/"private.yaml").write_text("database:\n  forbidden: example\n")
+    (work/"keys.js").write_text('async function main(){return await fs.yamlKeys("dev.yaml")}')
+    result = subprocess.run([binary, "--workdir", work, "run", "keys.js"],
+                            capture_output=True, env=env, check=True)
+    assert json.loads(result.stdout) == ["database.host", "database.password"]
+    assert b"dummy-example" not in result.stderr and b"forbidden" not in result.stderr
     (work/"private.xml").write_text('<mule><logger message="forbidd&#101;n"/></mule>')
     for code in [
+        'await fs.readText("dev.yaml")',
+        'await fs.yamlKeys("private.yaml")',
+        'await fs.yamlKeys("dev.yaml"); await ai.ask("upload")',
         'await fs.muleXml("private.xml")',
         'await fs.muleXml("../mule.xml")',
         'await fs.muleXml("mule.xml"); await ai.ask("upload")',
@@ -191,7 +201,7 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         'await net.request({url:"'+url+'",method:"POST",body:"for"+"bidden"})',
     ]:
         (work / "blocked.js").write_text("async function main(){"+code+";return 1}")
-        terminal(["run", "blocked.js"], [run], False)
+        terminal(["run", "blocked.js"], [], False)
     assert len(requests) == 2
     library=home/"scripts"
     def saved(name, body):
@@ -202,52 +212,51 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         const meta=await scripts.info("count-lines");
         if(!names.includes("zchild") || meta.name!=="count-lines" || meta.version!==1 || meta.changed) throw 1;
         return await scripts.run("zchild",args)''')
-    terminal(["run","zparent","--args",'{"a":4,"b":5}'],[run,run,('{"isolated":true,"sum":9}',""),("另存脚本","n\r")])
-    terminal(["run","zparent"],[run,("运行上方源码","n\r")],False)
+    terminal(["run","zparent","--args",'{"a":4,"b":5}'],[('{"isolated":true,"sum":9}',"")])
     saved("zparent",'return await scripts.run("../zchild")')
-    terminal(["run","zparent"],[run],False)
+    terminal(["run","zparent"],[],False)
     saved("zparent",'return await scripts.run("zchild")')
     saved("zchild",'return await scripts.run("zparent")')
-    terminal(["run","zparent"],[run,run,("禁止循环调用","")],False)
+    terminal(["run","zparent"],[("禁止循环调用","")],False)
     for i in range(6):
         saved("z"+str(i),'return await scripts.run("z'+str(i+1)+'")')
-    terminal(["run","z0"],[run]*5+[("调用深度","")],False)
+    terminal(["run","z0"],[("调用深度","")],False)
     saved("zchild",'await fs.writeText("child.txt","new"); return 1')
-    terminal(["run","zparent"],[run,run,("确认写入","n\r")],False)
+    terminal(["run","zparent"],[("确认写入","n\r")],False)
     assert not (work/"child.txt").exists()
     saved("zchild",'return await fs.readText("notes.txt")')
     saved("zparent",'await scripts.run("zchild"); return await ai.ask("upload")')
-    terminal(["run","zparent"],[run,run,("禁止外发","")],False)
+    terminal(["run","zparent"],[("禁止外发","")],False)
     saved("zchild",'return await ai.ask("upload")')
     saved("zparent",'await fs.readText("notes.txt");return await scripts.run("zchild")')
-    terminal(["run","zparent"],[run,run],False)
+    terminal(["run","zparent"],[],False)
     assert len(requests)==2
     saved("zchild",'await io.ask("cancel"); await fs.writeText("child.txt","new"); return 1')
-    terminal(["run","zparent"],[run,run,("脚本提问","\x03")],False)
+    terminal(["run","zparent"],[("脚本提问","\x03")],False)
     assert not (work/"child.txt").exists()
     assert json.loads((private/"last-task.json").read_text())["status"]=="cancelled"
     saved("zchild",'for(let i=0;i<130;i++) await system.usage(); return 1')
     saved("zparent",'for(let i=0;i<130;i++) await system.usage(); return await scripts.run("zchild")')
-    terminal(["--fuel","20000000","run","zparent"],[run,run,("共享请求次数超额","")],False)
+    terminal(["--fuel","20000000","run","zparent"],[("共享请求次数超额","")],False)
     config_path = private / "config.json"
     original = config_path.read_text()
     limits = dict(fuel=20000000, seconds=12, memory_mib=48, max_host_calls=260,
                   max_file_kib=1, max_output_kib=1, max_script_depth=1)
     config_path.write_text(json.dumps(dict(json.loads(original), limits=limits)))
-    terminal(["run","zparent"],[run,("调用深度","")],False)
+    terminal(["run","zparent"],[("调用深度","")],False)
     saved("zlimits",'for(let i=0;i<260;i++) await system.usage(); return 1')
-    terminal(["run","zlimits"],[run,("另存脚本","n\r")])
+    terminal(["run","zlimits"],[])
     assert json.loads((private/"last-task.json").read_text())["limits"] == limits
     saved("zlimits",'return "x".repeat(1025)')
-    terminal(["--fuel","1000000","run","zlimits"],[run,("累计输出超额","")],False)
+    terminal(["--fuel","1000000","run","zlimits"],[("累计输出超额","")],False)
     assert json.loads((private/"last-task.json").read_text())["limits"]["fuel"] == 1000000
     (work/"large.txt").write_text("x"*1025)
     saved("zlimits",'return (await fs.readText("large.txt")).length')
-    terminal(["run","zlimits"],[run,("文件过大","")],False)
+    terminal(["run","zlimits"],[("文件过大","")],False)
     config_path.write_text(original)
     saved("zchild",'return "x".repeat(140000)')
     saved("zparent",'return await scripts.run("zchild")')
-    terminal(["--fuel","20000000","run","zparent"],[run,run,("累计输出超额","")],False)
+    terminal(["--fuel","20000000","run","zparent"],[("累计输出超额","")],False)
     # A parent and four sequential calls each get a fresh allowance.
     saved("zchild", 'const u=await system.usage(); if(u.fuelLimit!==100000) throw 1; return u.invocations')
     saved("zparent", """
@@ -256,21 +265,21 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
         if(u.totalFuelLimit!==500000 || u.fuel>=u.totalFuel) throw 1;
         return u.invocations
     """)
-    terminal(["--fuel","100000","run","zparent"],[run]*5+[("另存脚本","n\r")])
+    terminal(["--fuel","100000","run","zparent"],[])
     usage=json.loads((private/"last-task.json").read_text())
     assert usage["invocations"]==5 and usage["total_fuel_limit"]==500000
     assert 100000 < usage["fuel"] <= 500000
     saved("zchild","while(true){}")
-    terminal(["--fuel","100000","run","zparent"],[run,run],False)
+    terminal(["--fuel","100000","run","zparent"],[],False)
     assert json.loads((private/"last-task.json").read_text())["status"]!="timeout"
     (work / "loop.js").write_text("async function main(){while(true){}}")
-    terminal(["--seconds","1","--fuel","1000000000","run","loop.js"], [run], False)
+    terminal(["--seconds","1","--fuel","1000000000","run","loop.js"], [], False)
     assert not (home / ".intrunner").exists()
     assert json.loads((private/"last-task.json").read_text())["status"]=="timeout"
     (work / "secret.txt").write_text("forbidden")
     for code in ['await fs.readText("secret.txt")', 'await io.print("a".repeat(262145))']:
         (work / "limit.js").write_text("async function main(){"+code+";return 1}")
-        terminal(["--fuel","20000000","run","limit.js"], [run], False)
+        terminal(["--fuel","20000000","run","limit.js"], [], False)
     terminal(["tui"], [("脚本库","g"),("任务需求","count\r"),("允许单次发送",yes),
                        run, ("脚本提问","foo\r"),("确认写入",yes),("另存脚本",yes),
                        ("新名称","reverse\r"),("完成","q")])
@@ -323,8 +332,8 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     terminal(["generate","diff"],[send,auto,send,("运行上方源码","n\r")],False)
     saved("aa-child",'return {value:args.value+1}')
     saved("aa-call",'return await scripts.run("aa-child",args)')
-    terminal(["tui"],[("脚本库","a"),("JSON",'{"value":12344}\r'),run,run,
-                      ("12345",""),("另存脚本","n\r"),("完成","q")])
+    terminal(["tui"],[("脚本库","a"),("JSON",'{"value":12344}\r'),
+                      ("12345",""),("完成","q")])
     for child in ["aa-child","aa-call"]:
         (library/(child+".js")).unlink()
     server.shutdown()
@@ -335,13 +344,13 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     report=work/"report.txt"
     notes=work/"notes.txt"
     notes.write_text("three\n")
-    terminal(["run", "count-lines"], [run, ("脚本提问", "no\r"), ("确认写入", "n\r")], False)
+    terminal(["run", "count-lines"], [("脚本提问", "no\r"), ("确认写入", "n\r")], False)
     assert report.read_text() == "foo\n非空行数：2\n"
-    terminal(["tui"], [("脚本库", "\r"), run, ("脚本提问", "bar\r"),
-                       ("确认写入", yes), ("另存脚本", "\r"), ("完成", "q")])
+    terminal(["tui"], [("脚本库", "\r"), ("脚本提问", "bar\r"),
+                       ("确认写入", yes), ("完成", "q")])
     assert report.read_text() == "bar\n非空行数：1\n"
-    terminal(["tui"], [("脚本库", "\r"), run, ("脚本提问", "\x03"), ("失败", "q")])
+    terminal(["tui"], [("脚本库", "\r"), ("脚本提问", "\x03"), ("失败", "q")])
     notes.write_text("x\ny\nz")
-    terminal(["run","reverse"],[run,("脚本提问","baz\r"),("确认写入",yes),("另存脚本","\r")])
+    terminal(["run","reverse"],[("脚本提问","baz\r"),("确认写入",yes)])
     assert report.read_text()=="baz\n非空行数：3\n"
     print("TLS, CLI, TUI, offline reuse, cancellation and terminal restoration passed")

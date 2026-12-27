@@ -319,6 +319,7 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
 }
 pub struct Task {
+    pub authoring: bool,
     pub mock: Option<crate::checks::Mock>,
     pub settings: Settings,
     pub fs: Workspace,
@@ -514,7 +515,7 @@ impl Task {
             _ => unreachable!(),
         };
         if changed {
-            self.info("警告：源码摘要已改变，请重新审阅")
+            self.info("警告：脚本源码摘要已改变或无记录")
         }
         loop {
             script.validate(&self.settings.config)?;
@@ -524,14 +525,15 @@ impl Task {
             );
             self.settings.config.scan(&review)?;
             if requirement.is_none() && !only && script.tests.is_empty() {
-                self.info(review);
                 break;
             }
-            if only || requirement.is_some() {
+            if only || self.authoring {
                 self.info("正在执行模拟测试（无真实文件或网络访问）");
             }
             let failures = crate::checks::run(self, &script.source, &script.tests)?;
-            self.info(review);
+            if self.authoring {
+                self.info(review);
+            }
             if failures.is_empty() {
                 if only {
                     return Ok(());
@@ -612,7 +614,9 @@ impl Task {
             }
             self.repairs += 1;
         }
-        self.approve(REVIEW)?;
+        if self.authoring {
+            self.approve(REVIEW)?;
+        }
         self.start = Instant::now();
         self.paused = Duration::ZERO;
         self.stack.push(if root.is_empty() {
@@ -624,7 +628,7 @@ impl Task {
         self.check()?;
         self.output(value.to_string())?;
         self.check()?;
-        if self.prompt(SAVE, true)? == "y" {
+        if self.authoring && self.prompt(SAVE, true)? == "y" {
             let name = self.prompt(&format!("新名称（建议 {}）", script.name), false)?;
             self.settings.config.scan(&name)?;
             script.name = name;
@@ -647,6 +651,7 @@ pub fn start(settings: Settings, cmd: Command) -> Job {
             let fs = Workspace::open(&settings.root, &[&settings.library, &settings.dir])?
                 .with_file_limit(settings.config.limits.file_bytes());
             let mut task = Task {
+                authoring: matches!(cmd, Command::Generate { .. } | Command::Resume { .. }),
                 mock: None,
                 settings: settings.clone(),
                 fs,
@@ -742,15 +747,9 @@ mod tests {
             include_str!("../examples/count-lines.js"),
         )
         .unwrap();
-        for (script, input, expected, replies) in [
-            (
-                "count.js",
-                "a\n   \nb",
-                2,
-                vec!["y", "report", "y", "y", "saved"],
-            ),
-            ("saved", "only", 1, vec!["y", "report", "y", "n"]),
-        ] {
+        fs::copy(root.join("count.js"), settings.library.join("saved.js")).unwrap();
+        for (script, input, expected) in [("count.js", "a\n   \nb", 2), ("saved", "only", 1)] {
+            let replies = ["report", "y"];
             fs::write(root.join("notes.txt"), input).unwrap();
             let job = start(
                 settings.clone(),
@@ -769,9 +768,11 @@ mod tests {
                         assert!(ok);
                         break;
                     }
-                    Event::Info(s) | Event::Output(s) => eprintln!("{s}"),
+                    Event::Info(s) => assert!(!s.contains("async function main")),
+                    Event::Output(_) => (),
                 }
             }
+            assert!(replies.next().is_none());
             assert_eq!(
                 fs::read_to_string(root.join("report.txt")).unwrap(),
                 format!("report\n非空行数：{expected}\n")

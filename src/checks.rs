@@ -60,7 +60,7 @@ impl Mock {
                 ensure!(call.op == op && call.args == args, "模拟脚本调用或参数不符");
                 Ok(call.result)
             }
-            "read" | "yamlKeys" | "pomInfo" => {
+            "read" | "pomInfo" => {
                 let p = path(arg(0)?)?;
                 let text = self
                     .writes
@@ -70,9 +70,6 @@ impl Mock {
                 ensure!(text.len() <= self.limits.file_bytes(), "测试读取超额");
                 if op == "pomInfo" {
                     return crate::pom::info(text);
-                }
-                if op == "yamlKeys" {
-                    return Ok(json!(crate::yaml::keys(text)?));
                 }
                 Ok(json!(text))
             }

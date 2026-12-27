@@ -6,10 +6,12 @@ Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb
 
 `--workdir` 指定程序执行任务的工作目录，默认使用启动时的当前目录。相对路径、输入和报告均以它为基准。脚本库固定为可执行文件旁的 `scripts/`，切换工作目录不影响库。主程序所在目录需要可写。
 
-- `run count-lines` 加载主程序旁的 `scripts/count-lines.js`。同名 `count-lines.meta.json` 存放说明、版本和摘要。可手动放入已有 JS，无元数据时需重新审阅。
-- `run ./count-lines.js` 运行工作目录里的外部脚本。选择另存后复制到脚本库，原文件保留。脚本本身不能通过 fs 访问脚本库。
+- `run count-lines` 加载主程序旁的 `scripts/count-lines.js`。同名 `count-lines.meta.json` 存放说明、版本和摘要。可手动放入已有 JS，无元数据时会提示摘要缺失。
+- `run ./count-lines.js` 运行工作目录里的外部脚本。脚本本身不能通过 fs 访问脚本库。
 - 升级时执行 `./intrunner migrate` 从 `~/.intrunner/` 导入旧脚本、配置、CA 证书和任务统计，跳过已有文件并保留旧文件。正常运行只使用主程序旁的 `data/` 和 `scripts/`，脚本无法访问这两个目录。
 - Debug 和 Release 各有独立脚本库与 data 目录。开发时 `cargo clean` 会删除 target 里的脚本库。长期使用请将两个可执行文件及 scripts、data 一起放到固定的用户可写目录。
+
+普通运行（CLI 的 `run` 和 TUI 打开或选中脚本运行）直接执行已有脚本。请只运行可信脚本。仅在创作模式（AI 生成、修复或恢复草稿）下展示源码、确认运行并询问是否另存。脚本提问、写入确认和网络授权在两种模式下均保留。
 
 ## 离线试用
 
@@ -21,8 +23,8 @@ Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb
 ./intrunner --workdir ./examples tui
 ```
 
-1. 审阅脚本，输入 `y` 再按 Enter。输入标题，核对写入预览后同意。示例初次统计是 2 行。
-2. 在另存提示输入 `y`，再输入 `count-lines`。已有名称不会被覆盖。
+1. 输入标题，核对写入预览后同意。示例初次统计是 2 行。
+2. 把 `examples/count-lines.js` 和 `examples/count-lines.test.json` 复制到可执行文件旁的 `scripts/` 目录。
 3. 修改 `examples/notes.txt`，用 TUI 选中已保存脚本，按 Enter。检查新计数和覆盖预览，留空按 Enter 会拒绝写入。也可以执行 `./intrunner --workdir ./examples run count-lines`。
 4. TUI 中用 ↑↓ 选择、g 生成、r 打开本地脚本、PgUp/PgDn 翻页。Ctrl+C 或 Esc 取消，空闲时 q 退出。空闲时用 +/- 调整时限，f/F 减半或加倍 Fuel，m/M 调整内存。
 
@@ -68,13 +70,13 @@ async function main(args = {}) {
 - `await scripts.info(name)` 返回 name、description、version、parameters、returns 和 changed。parameters 和 returns 是文字说明，旧脚本未提供时为空字符串。changed 表示缺少摘要或源码发生变化。新生成的脚本可以在生成结果 JSON 顶层提供 parameters 和 returns。
 - `await scripts.run(name, args)` 接受脚本库名称和可选 JSON 值。子脚本通过 main(args) 接收参数，返回值交给调用方。只接受库中的名称，禁止路径、扩展名和草稿。子脚本不会单独进入另存流程。
 
-每次调用都需要审阅子脚本的源码和参数并确认。每层使用独立进程和 Realm，父脚本等待子脚本结束。顶层计入深度，默认上限为 5 层，循环调用、拒绝或子脚本异常都会终止整次任务。所有层共享工作目录、执行时间、解释器内存、宿主请求次数和输出额度。每次返回的数据都计入输出额度。`--fuel` 是每次脚本执行的独立限额。主脚本和每次 scripts.run 各有一份，相同脚本重复调用也分别计数。父脚本恢复时继续使用自己的剩余额度，各脚本之间不能借用。默认每份 2,000,000，主脚本加四次子调用共 10,000,000。system.usage() 的 fuel 和 fuelLimit 对应当前脚本，totalFuel、totalFuelLimit 和 invocations 对应本次运行的累计消耗、累计上限和调用次数。模拟测试按用例独立计额。写入和网络操作逐次授权。任意一层读取本地文件、列目录、列脚本、读取脚本信息、申请写入或接收用户输入后，全任务禁止外发。显式传入启动参数也会阻止外发。取消或超时会结束整条调用链，已完成的写入保留。
+仅在创作模式下需要审阅子脚本的源码和参数并确认。每层使用独立进程和 Realm，父脚本等待子脚本结束。顶层计入深度，默认上限为 5 层，循环调用、拒绝或子脚本异常都会终止整次任务。所有层共享工作目录、执行时间、解释器内存、宿主请求次数和输出额度。每次返回的数据都计入输出额度。`--fuel` 是每次脚本执行的独立限额。主脚本和每次 scripts.run 各有一份，相同脚本重复调用也分别计数。父脚本恢复时继续使用自己的剩余额度，各脚本之间不能借用。默认每份 2,000,000，主脚本加四次子调用共 10,000,000。system.usage() 的 fuel 和 fuelLimit 对应当前脚本，totalFuel、totalFuelLimit 和 invocations 对应本次运行的累计消耗、累计上限和调用次数。模拟测试按用例独立计额。写入和网络操作逐次授权。任意一层读取本地文件、列目录、列脚本、读取脚本信息、申请写入或接收用户输入后，全任务禁止外发。显式传入启动参数也会阻止外发。取消或超时会结束整条调用链，已完成的写入保留。
 
 ## 自动测试和回归
 
 生成时会在自定义系统提示词后追加 [测试格式要求](test_contract.md)。模型必须同时返回 JS 和 1–12 个测试用例。每例由独立的 jillclimb 执行器编译并运行，文件和用户输入由内存模拟，禁止真实网络和 AI 调用。用例共享测试阶段的执行时限和输出额度。测试结束后显示报告和源码，全部通过才能确认正式执行。正式执行仍会逐次申请权限。
 
-选择保存后，脚本库会同时写入 `名称.js`、`名称.meta.json` 和 `名称.test.json`。运行有配套测试的脚本会自动回归；旧脚本没有测试文件时仍可直接审阅运行。组合脚本的测试只验证调用顺序、参数和组合逻辑，子脚本的用例请通过 test 单独执行。仅测试时在 TUI 选中脚本按 t，或执行以下命令。
+选择保存后，脚本库会同时写入 `名称.js`、`名称.meta.json` 和 `名称.test.json`。运行有配套测试的脚本会自动回归；旧脚本没有测试文件时可直接运行。组合脚本的测试只验证调用顺序、参数和组合逻辑，子脚本的用例请通过 test 单独执行。仅测试时在 TUI 选中脚本按 t，或执行以下命令。
 
 ```sh
 ./intrunner --workdir ./examples test ./count-lines.js
@@ -161,7 +163,7 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 ./intrunner --workdir ./examples generate "统计 notes.txt 非空行数，询问标题，写入 report.txt"
 ```
 
-初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文包含 `name`、`description`、`source` 三个字符串和 `tests` 数组的 JSON 对象，源码定义 `async function main(args = {})`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。每次运行均需重新审阅并授权。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `data/last-task.json`。
+初次生成会展示目标和请求正文，发送需求及 API 说明。要求模型正文包含 `name`、`description`、`source` 三个字符串和 `tests` 数组的 JSON 对象，源码定义 `async function main(args = {})`，返回 JSON 值。脚本名称接受 1–64 个 ASCII 字母、数字、下划线或连字符。库中保存版本、说明、明文源码和 SHA-256 摘要。摘要只能检测变化，不能证明来源。最近一次任务的资源统计和授权布尔值保存在 `data/last-task.json`。
 
 ## MuleSoft 配置对比
 
@@ -232,7 +234,7 @@ async function main() {
 | `fs.entries(".")` | 按名称排序的直接子项数组，每项为 `{name,dir}`，dir 为布尔值 |
 | `fs.muleXml(path)` | 返回 Mule XML 根节点及 flows、subFlows、globals、elements 索引，见[流程 XML 示例](#mulesoft-流程-xml) |
 | `fs.pomInfo(path)` | 本地解析单个 Maven XML，返回 artifactId、version、inherited、properties、profiles 和 buildRefs。profile 包含 id、properties 和展平的 settings。属性和配置为有序的 key/value 数组。禁用 DTD 与外部实体，屏蔽常见凭据字段 |
-| `fs.yamlKeys(path)` | 宿主读取、扫描并解析单个 YAML 文档，返回排序后的叶子键路径数组。拒绝重复键和合并键，敏感内容检查与 readText 相同 |
+| `fs.yamlKeys(path)` | 宿主解析单个 YAML 文档，仅对提取的叶子键路径做敏感检查并按序返回。配置值不会传给 JS。拒绝重复键和合并键，读取后禁止外发 |
 | `fs.writeText(path,text)` | 展示目标和完整前后内容，批准后复核再原子发布。禁止删除 |
 | `io.print(text)`、`io.ask(prompt)` | 标记脚本输出，提问返回字符串 |
 | `system.usage()` | 返回执行时间、燃料、内存、输出和限额 |

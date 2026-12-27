@@ -29,15 +29,23 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
         ensure!(crate::app::valid(string(0)?), "只能调用脚本库中的名称");
         task.settings.config.scan(&serde_json::to_string(args)?)?;
     }
-    if op == "muleXml" {
-        // Project before scanning so credential fields never reach JS, even as placeholders.
+    if matches!(op, "muleXml" | "yamlKeys") {
+        let text = if let Some(mock) = task.mock.as_mut() {
+            serde_json::from_value::<String>(mock.handle("read", args)?)?
+        } else {
+            task.private = true;
+            task.fs.read(string(0)?)?
+        };
         let config = &task.settings.config;
-        if let Some(mock) = task.mock.as_mut() {
-            let text = mock.handle("read", args)?;
-            return crate::mule::parse(text.as_str().context("模拟 XML 文件无效")?, config);
+        if op == "muleXml" {
+            return crate::mule::parse(&text, config);
         }
-        task.private = true;
-        return crate::mule::parse(&task.fs.read(string(0)?)?, config);
+        // Only key paths cross into JS. Credentials in YAML values stay in the host.
+        let keys = crate::yaml::keys(&text)?;
+        for key in &keys {
+            config.scan(key)?;
+        }
+        return Ok(json!(keys));
     }
     if op != "usage"
         && let Some(mock) = task.mock.as_mut()
@@ -88,8 +96,12 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
                 child.description, child.source
             );
             task.settings.config.scan(&review)?;
-            task.info(review);
-            task.approve(crate::app::REVIEW)?;
+            if task.authoring {
+                task.info(review);
+                task.approve(crate::app::REVIEW)?;
+            } else if changed {
+                task.info(format!("子脚本 {name}{warning}"));
+            }
             task.stack.push(name.to_owned());
             let memory = task.memory;
             let result = crate::runtime::invoke(task, &child.source, input);
@@ -116,7 +128,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
             }
             return Ok(json!(names));
         }
-        "read" | "yamlKeys" | "pomInfo" => {
+        "read" | "pomInfo" => {
             task.private = true;
             let text = task.fs.read(string(0)?)?;
             task.settings.config.scan(&text)?;
@@ -124,13 +136,6 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
                 let info = crate::pom::info(&text)?;
                 task.settings.config.scan(&info.to_string())?;
                 return Ok(info);
-            }
-            if op == "yamlKeys" {
-                let keys = crate::yaml::keys(&text)?;
-                for k in &keys {
-                    task.settings.config.scan(k)?;
-                }
-                return Ok(json!(keys));
             }
             return Ok(json!(text));
         }
