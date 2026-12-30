@@ -1,1 +1,1 @@
-system.usage() returns elapsedMs, seconds, fuel and fuelLimit for this invocation, totalFuel, totalFuelLimit and invocations for the task, memory, memoryLimit, outputBytes, outputLimit, fileLimit (sizes in bytes), hostCalls, hostCallLimit and scriptDepthLimit. Avoid nondeterministic assertions.
+system.usage() returns elapsedMs, seconds, invocations for the task, memory, memoryLimit, outputBytes, outputLimit, fileLimit (sizes in bytes), hostCalls, hostCallLimit and scriptDepthLimit. Avoid nondeterministic assertions.

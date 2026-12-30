@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
-    pub fuel: u64,
     pub memory_mib: u64,
     pub seconds: u64,
     pub max_script_depth: usize,
@@ -16,7 +15,6 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            fuel: 2_000_000,
             memory_mib: 64,
             seconds: 10,
             max_script_depth: 5,
@@ -29,7 +27,6 @@ impl Default for Limits {
 
 impl Limits {
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.fuel > 0, "limits.fuel 必须大于 0");
         ensure!(
             (1..=1024).contains(&self.memory_mib),
             "limits.memory_mib 必须为 1–1024"
@@ -72,12 +69,11 @@ fn partial_config_and_bounds() {
     use crate::ai::Config;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
-    std::fs::write(&path, r#"{"limits":{"fuel":123}}"#).unwrap();
+    std::fs::write(&path, r#"{"limits":{"seconds":123}}"#).unwrap();
     let limits = Config::load(dir.path()).unwrap().limits;
-    assert_eq!(limits.fuel, 123);
+    assert_eq!(limits.seconds, 123);
     assert_eq!(limits.file_bytes(), 1 << 20);
     for field in [
-        "fuel",
         "memory_mib",
         "seconds",
         "max_script_depth",

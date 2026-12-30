@@ -1,6 +1,6 @@
 # intrunner
 
-Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb/tree/e5474ac9121e949be6c1de8c71cf2e58aa5415dc) 执行 JavaScript。CLI 和 Ratatui 共用脚本库、任务控制器和权限检查。实验版仅用于受控测试目录。
+Rust 终端助手，使用[QuickJS-NG](https://github.com/quickjs-ng/quickjs) 执行 JavaScript。CLI 和 Ratatui 共用脚本库、任务控制器和权限检查。实验版仅用于受控测试目录。
 
 ## 工作目录与脚本库
 
@@ -26,13 +26,13 @@ Rust 终端助手，使用原生 [jillclimb](https://github.com/openai/jillclimb
 1. 输入标题，核对写入预览后同意。示例初次统计是 2 行。
 2. 把 `examples/count-lines.js` 和 `examples/count-lines.test.json` 复制到可执行文件旁的 `scripts/` 目录。
 3. 修改 `examples/notes.txt`，用 TUI 选中已保存脚本，按 Enter。检查新计数和覆盖预览，留空按 Enter 会拒绝写入。也可以执行 `./intrunner --workdir ./examples run count-lines`。
-4. TUI 中用 ↑↓ 选择、g 生成、r 打开本地脚本、PgUp/PgDn 翻页。Ctrl+C 或 Esc 取消，空闲时 q 退出。空闲时用 +/- 调整时限，f/F 减半或加倍 Fuel，m/M 调整内存。
+4. TUI 中用 ↑↓ 选择、g 生成、r 打开本地脚本、PgUp/PgDn 翻页。Ctrl+C 或 Esc 取消，空闲时 q 退出。空闲时用 +/- 调整时限，m/M 调整内存。
 
 CLI 的 run 和 generate 将顶层返回值作为一个 JSON 值写到 stdout，io.print、源码、授权提示及错误写到 stderr。字符串按 JSON 字符串编码。TUI 将对象和数组缩进显示，字符串按文本显示。stdin 或 stderr 非交互时拒绝输入与授权，失败返回非零。脚本路径以工作区为基准，使用正斜杠。请勿在脚本提问时输入密钥。
 
 ## 参数和组合调用
 
-升级时请同时替换 intrunner 和 intrunner_worker，参数传输协议已更新。新生成的脚本默认通过 `return` 返回结构化数据。需要 Markdown、CSV 等格式时可以返回字符串。只有明确要求写入文件时才使用 fs.writeText。count-lines 保留了演示写入授权的功能。
+升级时请同时替换 intrunner 和 intrunner_worker，参数传输协议已更新。请从旧配置中删除 `limits.fuel`，否则启动时会报未知字段。移除命令行中的 `--fuel` 和脚本中对 Fuel 统计字段的依赖。新生成的脚本默认通过 `return` 返回结构化数据。需要 Markdown、CSV 等格式时可以返回字符串。只有明确要求写入文件时才使用 fs.writeText。count-lines 保留了演示写入授权的功能。
 
 CLI 的 `--args` 接受 JSON，省略时传入空对象。TUI 选中库脚本后按 a 输入 JSON，直接按 Enter 使用默认参数。请勿通过命令行传入密钥。下面的命令假定当前目录为可执行文件所在目录，Mule 工程在 temp_workdir。
 
@@ -70,11 +70,11 @@ async function main(args = {}) {
 - `await scripts.info(name)` 返回 name、description、version、parameters、returns 和 changed。parameters 和 returns 是文字说明，旧脚本未提供时为空字符串。changed 表示缺少摘要或源码发生变化。新生成的脚本可以在生成结果 JSON 顶层提供 parameters 和 returns。
 - `await scripts.run(name, args)` 接受脚本库名称和可选 JSON 值。子脚本通过 main(args) 接收参数，返回值交给调用方。只接受库中的名称，禁止路径、扩展名和草稿。子脚本不会单独进入另存流程。
 
-仅在创作模式下需要审阅子脚本的源码和参数并确认。每层使用独立进程和 Realm，父脚本等待子脚本结束。顶层计入深度，默认上限为 5 层，循环调用、拒绝或子脚本异常都会终止整次任务。所有层共享工作目录、执行时间、解释器内存、宿主请求次数和输出额度。每次返回的数据都计入输出额度。`--fuel` 是每次脚本执行的独立限额。主脚本和每次 scripts.run 各有一份，相同脚本重复调用也分别计数。父脚本恢复时继续使用自己的剩余额度，各脚本之间不能借用。默认每份 2,000,000，主脚本加四次子调用共 10,000,000。system.usage() 的 fuel 和 fuelLimit 对应当前脚本，totalFuel、totalFuelLimit 和 invocations 对应本次运行的累计消耗、累计上限和调用次数。模拟测试按用例独立计额。写入和网络操作逐次授权。任意一层读取本地文件、列目录、列脚本、读取脚本信息、申请写入或接收用户输入后，全任务禁止外发。显式传入启动参数也会阻止外发。取消或超时会结束整条调用链，已完成的写入保留。
+仅在创作模式下需要审阅子脚本的源码和参数并确认。每层使用独立进程和 QuickJS-NG 上下文，父脚本等待子脚本结束。顶层计入深度，默认上限为 5 层，循环调用、拒绝或子脚本异常都会终止整次任务。所有层共享工作目录、执行时间、解释器内存、宿主请求次数和输出额度。每次返回的数据都计入输出额度。可通过 `await system.usage()` 的 `invocations` 查看本次运行已启动的脚本次数。模拟测试按用例独立计额。写入和网络操作逐次授权。任意一层读取本地文件、列目录、列脚本、读取脚本信息、申请写入或接收用户输入后，全任务禁止外发。显式传入启动参数也会阻止外发。取消或超时会结束整条调用链，已完成的写入保留。
 
 ## 自动测试和回归
 
-生成时会在自定义系统提示词后追加 [测试格式要求](test_contract.md)。模型必须同时返回 JS 和 1–12 个测试用例。每例由独立的 jillclimb 执行器编译并运行，文件和用户输入由内存模拟，禁止真实网络和 AI 调用。用例共享测试阶段的执行时限和输出额度。测试结束后显示报告和源码，全部通过才能确认正式执行。正式执行仍会逐次申请权限。
+生成时会在自定义系统提示词后追加 [测试格式要求](test_contract.md)。模型必须同时返回 JS 和 1–12 个测试用例。每例由独立的 QuickJS-NG 执行器编译并运行，文件和用户输入由内存模拟，禁止真实网络和 AI 调用。用例共享测试阶段的执行时限和输出额度。测试结束后显示报告和源码，全部通过才能确认正式执行。正式执行仍会逐次申请权限。
 
 选择保存后，脚本库会同时写入 `名称.js`、`名称.meta.json` 和 `名称.test.json`。运行有配套测试的脚本会自动回归；旧脚本没有测试文件时可直接运行。组合脚本的测试只验证调用顺序、参数和组合逻辑，子脚本的用例请通过 test 单独执行。仅测试时在 TUI 选中脚本按 t，或执行以下命令。
 
@@ -131,7 +131,6 @@ TUI 空闲时按 d 查看并输入草稿名。恢复任务有独立的修复额�
 ```json
 {
   "limits": {
-    "fuel": 2000000,
     "memory_mib": 64,
     "seconds": 10,
     "max_script_depth": 5,
@@ -253,7 +252,6 @@ async function main() {
 
 | 字段 | 默认值 | 范围和用途 |
 | --- | ---: | --- |
-| `fuel` | 2000000 | 正整数（u64），每次脚本调用独立计额 |
 | `memory_mib` | 64 | 1–1024 MiB，调用链共享解释器内存 |
 | `seconds` | 10 | 1–600 秒，扣除用户等待和独立计时的网络等待 |
 | `max_script_depth` | 5 | 1–16 层，主脚本为第 1 层 |
@@ -261,18 +259,17 @@ async function main() {
 | `max_output_kib` | 256 | 1–8192 KiB，累计输出，包括子脚本返回值 |
 | `max_file_kib` | 1024 | 1–4096 KiB，工作区单文件读取、写入和覆盖前检查 |
 
-全局参数 `--seconds`、`--memory-mib`、`--fuel` 须置于子命令前，显式指定时覆盖配置。TUI 按键可继续调整当前会话的预算。两种方式均不回写配置。实际生效值记录在 `data/last-task.json` 的 `limits` 中。生成和修复请求也会附带这七项生效值。
+全局参数 `--seconds`、`--memory-mib` 须置于子命令前，显式指定时覆盖配置。TUI 按键可继续调整当前会话的预算。两种方式均不回写配置。实际生效值记录在 `data/last-task.json` 的 `limits` 中。生成和修复请求也会附带这六项生效值。
 
-编译和 Realm 分别使用 Jillclimb 预算，内存限额不等于进程 RSS。独立安全限制仍然生效，包括 Mule XML 解析输入及结果各 1 MiB、脚本和测试文件各 1 MiB、网络响应正文 1 MiB、SSE 含事件开销 8 MiB、单条管道消息 8 MiB。
+QuickJS-NG 在同一内存限额下编译和执行脚本，子脚本只能使用调用链剩余的额度，内存限额不等于进程 RSS。独立安全限制仍然生效，包括 Mule XML 解析输入及结果各 1 MiB、脚本和测试文件各 1 MiB、网络响应正文 1 MiB、SSE 含事件开销 8 MiB、单条管道消息 8 MiB。
 
-执行器清空环境，每次任务创建新 Realm，通过专用标准流传输限长 JSON。解释器等待补额时结束任务。取消不会回滚已完成的写入，也无法撤回已发出的网络请求。进程分离仅用于故障恢复，尚无系统级隔离或完整安全审计。请使用无敏感数据、无其他进程并发修改的测试目录。文件保护依赖本地文件系统的目录句柄和重命名语义，不保证抵抗恶意并发换名、特殊挂载或所有平台别名。
+执行器清空环境，每次调用创建新的 QuickJS-NG 运行时，通过专用标准流传输限长 JSON。宿主进程监控执行时间，超时会终止执行器。取消不会回滚已完成的写入，也无法撤回已发出的网络请求。进程分离仅用于故障恢复，尚无系统级隔离或完整安全审计。请使用无敏感数据、无其他进程并发修改的测试目录。文件保护依赖本地文件系统的目录句柄和重命名语义，不保证抵抗恶意并发换名、特殊挂载或所有平台别名。
 
 ## 源码构建与测试
 
-Linux 和 macOS 使用 Git、Rust 1.101.0、Bazel 9.3.3（可用 Bazelisk）、Python 3。首次构建需下载上游和工具链。Linux 要求支持 close_range CLOEXEC。默认将上游独立检出至 target/jillclimb，构建脚本会在该临时检出中安装 bin 目标。不要把 JILL_DIR 指向个人开发检出。
+安装 Rust（CI 使用 1.101.0）和 C 编译器（Linux 使用 GCC 或 Clang，Windows 使用 Visual Studio C++ Build Tools）。Cargo 通过 `rquickjs` 和 `rquickjs-sys` 0.15.0 编译随包提供的 QuickJS-NG 0.18.0 源码，无需单独安装 qjs。Linux 要求支持 close_range CLOEXEC。测试和打包还需要 Python 3。
 
 ```sh
-runtime/build.sh release
 cargo build --release --locked
 INTRUNNER_TEST_WORKER=target/release/intrunner_worker cargo test --locked -- --include-ignored
 python3 tests/worker.py target/release/intrunner_worker
@@ -280,6 +277,13 @@ python3 tests/terminal.py target/release/intrunner
 python3 runtime/package.py
 ```
 
-终端集成测试需要 OpenSSL、Unix PTY 和回环套接字，使用临时主目录和本地 HTTPS 模拟服务。开发模式运行 `runtime/build.sh` 和 `cargo build --locked`，产物位于 target/debug。
+终端集成测试需要 OpenSSL、Unix PTY 和回环套接字，使用临时主目录和本地 HTTPS 模拟服务。开发模式运行 `cargo build --locked`，产物位于 target/debug。
 
-该上游提交的 Bazel 宿主工具链只列出 Linux 和 macOS。Windows 流程先在 Linux 运行 `python3 runtime/export.py target/jillclimb`，把 Bazel 导出的 target/native 源码工作区传到 Windows，再用原生 Cargo 编译同一解释器及测试。具体步骤见 [.github/workflows/native.yml](.github/workflows/native.yml)。Windows 作业覆盖原生宿主、执行器和共享控制器，交互终端仍须原机验收。
+Windows 可直接运行 `cargo build --release --locked`。在 PowerShell 中执行以下命令进行测试和打包。两平台的自动构建见 [GitHub Actions](.github/workflows/native.yml)。
+
+```powershell
+$env:INTRUNNER_TEST_WORKER = "target/release/intrunner_worker.exe"
+cargo test --locked -- --include-ignored
+python tests/worker.py $env:INTRUNNER_TEST_WORKER
+python runtime/package.py
+```

@@ -1,6 +1,4 @@
 name: Compile IntRunner
-# on:
-#  workflow_dispatch:
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -9,12 +7,11 @@ env:
   CARGO_INCREMENTAL: "0"
   PYTHONUTF8: "1"
 jobs:
-  unix:
-    runs-on: ubuntu-24.04
-    # strategy:
-    #   matrix:
-    #   os: [ubuntu-24.04, macos-15]
-    # runs-on: ${{ matrix.os }}
+  native:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - name: Cache Cargo dependencies and builds
@@ -26,114 +23,22 @@ jobs:
             ~/.cargo/git/db
             target/debug
             target/release
-            !target/release/intrunner_worker*
           key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: |
             cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
       - run: rustup toolchain install 1.101.0 --profile minimal
-      - uses: bazel-contrib/setup-bazel@0.19.2
-        with:
-          bazelisk-cache: true
-      - name: Cache Bazel downloads
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/intrunner/bazel-repository
-          key: bazel-repo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/build.sh') }}
-          restore-keys: |
-            bazel-repo-v1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Cache Bazel build outputs
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/intrunner/bazel-disk
-          key: bazel-disk-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/build.sh', 'runtime/worker.bazel', 'runtime/worker.rs', 'runtime/bridge.js') }}
-          restore-keys: |
-            bazel-disk-v1-${{ runner.os }}-${{ runner.arch }}-
-      - run: chmod +x runtime/build.sh
-      - name: Build native worker
+      - name: Build IntRunner and QuickJS-NG worker
+        run: cargo build --release --locked
+      - name: Test worker and host
         shell: bash
         run: |
-          export BAZEL_CACHE_DIR="$HOME/.cache/intrunner"
-          log="$RUNNER_TEMP/native-build.log"
-          for delay in 0 15 45; do
-            if (( delay )); then
-              echo "::warning::Bazel download failed. Retrying in ${delay}s."
-              sleep "$delay"
-            fi
-            if runtime/build.sh release 2>&1 | tee "$log"; then
-              exit 0
-            else
-              status=$?
-            fi
-            grep -Eq 'Error downloading .*GET returned (429|502|503|504)( |$)' "$log" || exit "$status"
-          done
-          exit "$status"
-      - run: python3 tests/worker.py target/release/intrunner_worker
+          export INTRUNNER_TEST_WORKER="target/release/intrunner_worker${{ runner.os == 'Windows' && '.exe' || '' }}"
+          python tests/worker.py "$INTRUNNER_TEST_WORKER"
+          cargo test --locked -- --include-ignored
       - if: runner.os == 'Linux'
-        run: |
-          python3 runtime/export.py target/jillclimb
-          tar -C target/native -czf target/native.tar.gz Cargo.toml crates
-      - if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
-        with:
-          name: bazel-source
-          path: |
-            target/native.tar.gz
-            target/jillclimb/LICENSE
-            target/jillclimb/NOTICE
-            target/jillclimb/jillclimb/runtime/builtins/lunar/vendor/icu4x/LICENSE
-            target/jillclimb/jillclimb/runtime/builtins/time_zone/LICENSE
-      - run: cargo test --locked && cargo build --release --locked
-      - run: INTRUNNER_TEST_WORKER=target/release/intrunner_worker cargo test --locked native_round_trip -- --ignored
-      - run: python3 tests/terminal.py target/release/intrunner
-      - run: python3 runtime/package.py
+        run: python3 tests/terminal.py target/release/intrunner
+      - run: python runtime/package.py
       - uses: actions/upload-artifact@v7
         with:
-          name: intrunner-ubuntu-24.04
-          #name: intrunner-${{ matrix.os }}
-          path: target/intrunner-*.zip
-  windows:
-    runs-on: windows-2025
-    needs: unix
-    steps:
-      - uses: actions/checkout@v7
-      - name: Cache Cargo dependencies and builds
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/debug
-            target/release
-            !target/release/intrunner_worker*
-          key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
-          restore-keys: |
-            cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
-      - run: rustup toolchain install 1.101.0 --profile minimal
-      - run: cargo test --locked
-      - uses: actions/download-artifact@v8
-        with:
-          name: bazel-source
-          path: target
-      - run: |
-          mkdir target/native
-          tar -C target/native -xzf target/native.tar.gz
-      - name: Cache Windows native build
-        uses: actions/cache@v5
-        with:
-          path: target/native/target/debug
-          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('target/native/Cargo.toml', 'target/native/crates/**') }}
-          restore-keys: |
-            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
-      - run: cargo test --manifest-path target/native/Cargo.toml --offline -p intrunner_worker --test example
-      - run: cargo build --release --locked
-      - run: |
-          Copy-Item target/native/target/debug/intrunner_worker.exe target/release/
-          python tests/worker.py target/release/intrunner_worker.exe
-          $env:INTRUNNER_TEST_WORKER = "target/release/intrunner_worker.exe"
-          cargo test --locked native_round_trip -- --ignored
-          python runtime/package.py
-      - uses: actions/upload-artifact@v7
-        with:
-          name: intrunner-windows
+          name: intrunner-${{ matrix.os }}
           path: target/intrunner-*.zip

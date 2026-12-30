@@ -264,12 +264,11 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 right,
             );
             let budget = format!(
-                "{status} · {elapsed}s · 限时 {}s · {} MiB · 每脚本 Fuel {}",
+                "{status} · {elapsed}s · 限时 {}s · {} MiB",
                 settings.config.limits.seconds,
                 settings.config.limits.memory_mib,
-                settings.config.limits.fuel
             );
-            let keys = "g 生成  d 草稿  r 本地  t 测试  a 参数运行  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  f/F fuel  m/M 内存  Ctrl+C 取消  q 退出";
+            let keys = "g 生成  d 草稿  r 本地  t 测试  a 参数运行  ↑↓ 选择  PgUp/Dn 滚动  +/- 时限  m/M 内存  Ctrl+C 取消  q 退出";
             f.render_widget(Paragraph::new(format!("{budget}\n{keys}")).cyan(), bar);
             if let Some(d) = dialog.as_mut() {
                 let area = if d.docked() {
@@ -375,12 +374,6 @@ pub fn tui(mut settings: Settings) -> Result<()> {
                 }
                 K::Char('r') => {
                     dialog = Some(Dialog::new(Mode::Local, "本地脚本路径".into(), false))
-                }
-                K::Char('f') => {
-                    settings.config.limits.fuel = (settings.config.limits.fuel / 2).max(1)
-                }
-                K::Char('F') => {
-                    settings.config.limits.fuel = settings.config.limits.fuel.saturating_mul(2)
                 }
                 K::Char('m') => {
                     settings.config.limits.memory_mib =

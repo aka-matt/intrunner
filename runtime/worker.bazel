@@ -1,9 +1,0 @@
-load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
-rust_binary(
-    name = "intrunner_worker",
-    srcs = ["worker.rs"],
-    crate_root = "worker.rs",
-    edition = "2024",
-    compile_data = ["bridge.js"],
-    deps = ["//host/lib/local_storage", "//jillclimb"],
-)

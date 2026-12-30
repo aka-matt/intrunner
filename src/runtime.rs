@@ -16,11 +16,10 @@ impl Drop for Worker {
         let _ = self.0.wait();
     }
 }
-type Frame = (u64, u64, u64, u64, (String, Vec<Value>));
+type Frame = (u64, u64, u64, (String, Vec<Value>));
 pub fn run(task: &mut Task, source: &str, args: &Value) -> Result<Value> {
     task.calls = 0;
     task.memory = 0;
-    task.fuel = 0;
     task.invocations = 0;
     invoke(task, source, args)
 }
@@ -28,11 +27,9 @@ pub fn run(task: &mut Task, source: &str, args: &Value) -> Result<Value> {
 // Parent workers are paused while the shared task executes a child.
 pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value> {
     task.check()?;
-    let fuel_limit = task.settings.config.limits.fuel;
     let ancestor_memory = task.memory;
     let memory_limit = task.settings.config.limits.memory_bytes() - ancestor_memory;
-    ensure!(fuel_limit > 0 && memory_limit > 0, "解释器预算耗尽");
-    let mut last_fuel = 0;
+    ensure!(memory_limit > 0, "解释器预算耗尽");
     let exe = std::env::current_exe()?
         .with_file_name(format!("intrunner_worker{}", std::env::consts::EXE_SUFFIX));
     #[cfg(test)]
@@ -111,7 +108,7 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
     writeln!(
         input,
         "{}",
-        serde_json::to_string(&(task_id, fuel_limit, memory_limit, source))?
+        serde_json::to_string(&(task_id, memory_limit, source))?
     )?;
     writeln!(input, "{input_args}")?;
     for expected in 1..=task.settings.config.limits.max_host_calls as u64 + 1 {
@@ -121,27 +118,16 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
                 Ok(line) => break line,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
-                    if worker.0.try_wait()?.and_then(|s| s.code()) == Some(42) {
-                        bail!("解释器预算耗尽")
-                    }
                     bail!("执行器终止、JS 异常或消息超额")
                 }
             }
         };
-        let (id, seq, fuel, memory, (op, args)): Frame =
+        let (id, seq, memory, (op, args)): Frame =
             serde_json::from_slice(&line).context("协议错误")?;
         ensure!(
-            id == task_id
-                && seq == expected
-                && fuel >= last_fuel
-                && fuel <= fuel_limit
-                && memory <= memory_limit,
+            id == task_id && seq == expected && memory <= memory_limit,
             "任务或预算无效"
         );
-        let delta = fuel - last_fuel;
-        // Each Realm enforces its own limit. Only the cumulative statistics cross calls.
-        task.fuel = task.fuel.saturating_add(delta);
-        last_fuel = fuel;
         task.memory = ancestor_memory + memory;
         task.check()?;
         if op == "done" {
@@ -153,7 +139,7 @@ pub fn invoke(task: &mut Task, source: &str, input_args: &Value) -> Result<Value
             task.calls <= task.settings.config.limits.max_host_calls,
             "共享请求次数超额"
         );
-        let value = host::handle(task, &op, &args, fuel)?;
+        let value = host::handle(task, &op, &args)?;
         let reply = serde_json::to_string(&(id, seq, value))?;
         ensure!(reply.len() < MAX, "消息超额");
         writeln!(input, "{reply}")?;

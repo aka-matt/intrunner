@@ -689,7 +689,7 @@ fn stream_text(
 fn with_limits(task: &Task, prompt: String) -> Result<String> {
     let limits = serde_json::to_string(&task.settings.config.limits)?;
     Ok(format!(
-        "{prompt}\nEffective runtime limits (override defaults, fuel per invocation): {limits}"
+        "{prompt}\nEffective runtime limits (override defaults): {limits}"
     ))
 }
 pub fn generate(task: &mut Task, text: &str) -> Result<Script> {

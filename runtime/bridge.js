@@ -1,5 +1,5 @@
 // Only the worker reads this queue. Every operation crosses the parent policy boundary.
-const __step = (() => {
+(() => {
   const queue = [];
   const stringify = JSON.stringify;
   let current, result;
@@ -50,4 +50,3 @@ const __step = (() => {
     }
   };
 })();
-__step;

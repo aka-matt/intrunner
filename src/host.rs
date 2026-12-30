@@ -2,7 +2,7 @@ use crate::{ai, app::Task, files::FILE};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Value> {
+pub fn handle(task: &mut Task, op: &str, args: &[Value]) -> Result<Value> {
     task.check()?;
     let limits = task.settings.config.limits;
     let string = |i: usize| {
@@ -184,7 +184,7 @@ pub fn handle(task: &mut Task, op: &str, args: &[Value], fuel: u64) -> Result<Va
         }
         "usage" => {
             return Ok(
-                json!({"elapsedMs":task.elapsed().as_millis(),"seconds":task.settings.config.limits.seconds,"fuel":fuel,"fuelLimit":task.settings.config.limits.fuel,"totalFuel":task.fuel,"totalFuelLimit":task.total_fuel_limit(),"invocations":task.invocations,"memory":task.memory,"memoryLimit":task.settings.config.limits.memory_bytes(),"outputBytes":task.output,"outputLimit":limits.output_bytes(),"fileLimit":limits.file_bytes(),"hostCalls":task.calls,"hostCallLimit":limits.max_host_calls,"scriptDepthLimit":limits.max_script_depth}),
+                json!({"elapsedMs":task.elapsed().as_millis(),"seconds":task.settings.config.limits.seconds,"invocations":task.invocations,"memory":task.memory,"memoryLimit":task.settings.config.limits.memory_bytes(),"outputBytes":task.output,"outputLimit":limits.output_bytes(),"fileLimit":limits.file_bytes(),"hostCalls":task.calls,"hostCallLimit":limits.max_host_calls,"scriptDepthLimit":limits.max_script_depth}),
             );
         }
         "net" => {

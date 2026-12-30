@@ -326,7 +326,6 @@ pub struct Task {
     pub private: bool,
     pub written: Vec<String>,
     pub output: usize,
-    pub fuel: u64,
     pub memory: u64,
     pub calls: usize,
     pub invocations: u64,
@@ -341,13 +340,6 @@ pub struct Task {
 impl Task {
     pub fn progress_sender(&self) -> Sender<Event> {
         self.tx.clone()
-    }
-    pub fn total_fuel_limit(&self) -> u64 {
-        self.settings
-            .config
-            .limits
-            .fuel
-            .saturating_mul(self.invocations)
     }
     pub fn elapsed(&self) -> Duration {
         self.start.elapsed().saturating_sub(self.paused)
@@ -441,7 +433,7 @@ impl Task {
             Err(_) => "execution_or_policy",
         };
         let record = serde_json::json!({
-            "limits":self.settings.config.limits,"status":status,"elapsed_ms":self.elapsed().as_millis(),"fuel":self.fuel,"fuel_per_script":self.settings.config.limits.fuel,"invocations":self.invocations,"total_fuel_limit":self.total_fuel_limit(),
+            "limits":self.settings.config.limits,"status":status,"elapsed_ms":self.elapsed().as_millis(),"invocations":self.invocations,
             "memory_bytes":self.memory,"output_bytes":self.output,"writes":self.written.len(),
             "approvals":self.decisions,"repair_rounds":self.repairs,"host_calls":self.calls
         });
@@ -664,7 +656,6 @@ pub fn start(mut settings: Settings, cmd: Command) -> Job {
                 fs,
                 private: false,
                 written: vec![],
-                fuel: 0,
                 calls: 0,
                 invocations: 0,
                 stack: vec![],
@@ -682,10 +673,8 @@ pub fn start(mut settings: Settings, cmd: Command) -> Job {
                 task.info("无法记录任务统计");
             }
             task.info(format!(
-                "耗时 {} ms · 累计 Fuel {}/{}（{} 次执行） · 内存 {} B · 已写入 {:?}",
+                "耗时 {} ms · {} 次执行 · 内存 {} B · 已写入 {:?}",
                 task.elapsed().as_millis(),
-                task.fuel,
-                task.total_fuel_limit(),
                 task.invocations,
                 task.memory,
                 task.written

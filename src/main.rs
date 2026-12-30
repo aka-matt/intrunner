@@ -24,9 +24,6 @@ struct Args {
     seconds: Option<u64>,
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..=1024))]
     memory_mib: Option<u64>,
-    /// Fuel allowance per script invocation, including each scripts.run call
-    #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
-    fuel: Option<u64>,
     #[command(subcommand)]
     cmd: Command,
 }
@@ -68,7 +65,6 @@ fn main() -> Result<()> {
     let limits = &mut config.limits;
     limits.seconds = args.seconds.unwrap_or(limits.seconds);
     limits.memory_mib = args.memory_mib.unwrap_or(limits.memory_mib);
-    limits.fuel = args.fuel.unwrap_or(limits.fuel);
     let settings = app::Settings {
         library: app::library_dir()?,
         dir,

@@ -1,6 +1,5 @@
 {
   "limits": {
-    "fuel": 2000000,
     "memory_mib": 64,
     "seconds": 10,
     "max_script_depth": 5,

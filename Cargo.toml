@@ -2,9 +2,11 @@
 name = "intrunner"
 version = "0.1.0"
 edition = "2024"
+default-run = "intrunner"
 license = "Apache-2.0"
 
 [dependencies]
+rquickjs = "0.15"
 anyhow = "1"
 cap-std = "3"
 cap-fs-ext = "3"
@@ -22,3 +24,7 @@ serde_yaml_ng = "0.10.0"
 roxmltree = "0.21.3"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[[bin]]
+name = "intrunner_worker"
+path = "runtime/worker.rs"
